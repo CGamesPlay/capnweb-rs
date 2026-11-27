@@ -1,7 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
+    "axum",
     "capnweb",
+    "reqwest",
+    "tungstenite",
 ]
 
 [workspace.package]

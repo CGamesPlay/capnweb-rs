@@ -12,7 +12,7 @@ The protocol does not specify resource limits. The JS library applies configurab
 
 - **Nesting depth.** Messages are limited to 128 levels of JSON nesting, which is `serde_json`'s parser limit. An escaped array uses two levels, so the deepest accepted value is shallower than the JS default of 256.
 - **Bigint length.** Bigints are limited to 16384 characters, the same as the JS default.
-- **Message size.** The session has no size limit of its own (the JS default is 32 MiB).
+- **Message size.** The session has no size limit of its own (the JS default is 32 MiB). The transports limit it instead: the axum endpoint accepts HTTP batch bodies up to axum's `DefaultBodyLimit` (2 MB unless overridden), and both WebSocket implementations accept messages up to 64 MiB.
 
 There is no `onSendError` hook. Errors are sent as they are, including any `stack` they carry; errors created in Rust have none.
 

@@ -1,0 +1,23 @@
+[package]
+name = "cgamesplay-capnweb-axum"
+version = "0.1.0"
+description = "Cap'n Web RPC server endpoint for axum, over HTTP batch and WebSocket"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["ws"] }
+cgamesplay-capnweb = { path = "../capnweb" }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+cgamesplay-capnweb-reqwest = { path = "../reqwest" }
+cgamesplay-capnweb-tungstenite = { path = "../tungstenite" }
+tokio-tungstenite = "0.29"
+reqwest = { version = "0.13.5", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+
+[lints]
+workspace = true
