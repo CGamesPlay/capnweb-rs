@@ -8,7 +8,8 @@ use futures::future::BoxFuture;
 
 use crate::Result;
 use crate::encode::{Encoded, Encoder};
-use crate::hook::{Hook, resolve_promises};
+use crate::hook::{Hook, Op, resolve_promises};
+use crate::record;
 use crate::value::{Error, Value};
 use crate::wire::PathKey;
 
@@ -182,12 +183,17 @@ impl Stub {
 
     /// Reads a property of the object.
     pub fn get(&self, key: impl Into<PathKey>) -> Promise {
-        Promise::from_hook(self.hook.get(vec![key.into()]))
+        Promise::from_hook(record::apply(&self.hook, vec![key.into()], Op::Get))
     }
 
     /// Calls the object itself, as a function.
     pub fn apply(&self, args: impl IntoArgs) -> Promise {
         call(&self.hook, Vec::new(), args)
+    }
+
+    /// Applies `mapper` to the object; see [`Promise::map`].
+    pub fn map<V: serde::Serialize>(&self, mapper: impl FnOnce(Promise) -> V) -> Promise {
+        Promise::from_hook(record::map(&self.hook, mapper))
     }
 
     /// Completes with the error if the object becomes unusable, for example
@@ -244,12 +250,26 @@ impl Promise {
 
     /// Reads a property of the result.
     pub fn get(&self, key: impl Into<PathKey>) -> Promise {
-        Promise::from_hook(self.hook.get(vec![key.into()]))
+        Promise::from_hook(record::apply(&self.hook, vec![key.into()], Op::Get))
     }
 
     /// Calls the result, as a function.
     pub fn apply(&self, args: impl IntoArgs) -> Promise {
         call(&self.hook, Vec::new(), args)
+    }
+
+    /// Transforms the result where it is, without fetching it: to each
+    /// element of an array, not at all to null or undefined, and otherwise
+    /// once.
+    ///
+    /// `mapper` runs once, now, on a placeholder for the input. Every call
+    /// it makes on any stub or promise is recorded rather than made, and the
+    /// recording is replayed where the result lives. The mapper must have no
+    /// other effects: it runs once, not once per element. When the result is
+    /// local, a recorded call runs only if its result is used, since local
+    /// calls run when polled.
+    pub fn map<V: serde::Serialize>(&self, mapper: impl FnOnce(Promise) -> V) -> Promise {
+        Promise::from_hook(record::map(&self.hook, mapper))
     }
 
     /// Completes with the error if the promise rejects or its session is
@@ -283,7 +303,7 @@ impl PartialEq for Promise {
 /// Calls the function at `path` on `hook`, unless `args` holds a promise
 /// where its result cannot be substituted.
 fn call(hook: &Hook, path: Vec<PathKey>, args: impl IntoArgs) -> Promise {
-    let args = if hook.sends_calls(&path) {
+    let args = if !record::recording() && hook.sends_calls(&path) {
         Args::encode(&args).map_err(|message| Box::new(Error::type_error(message)))
     } else {
         args.into_values().and_then(
@@ -294,7 +314,7 @@ fn call(hook: &Hook, path: Vec<PathKey>, args: impl IntoArgs) -> Promise {
         )
     };
     let hook = match args {
-        Ok(args) => hook.call(path, args),
+        Ok(args) => record::apply(hook, path, Op::Call(args)),
         Err(error) => Hook::error(*error),
     };
     Promise::from_hook(hook)

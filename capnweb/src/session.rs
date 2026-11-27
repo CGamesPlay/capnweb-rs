@@ -13,11 +13,12 @@ use futures::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 
 use crate::Result;
 use crate::encode::Encoder;
-use crate::hook::{Hook, Op};
+use crate::hook::{Hook, Op, Pending};
+use crate::map::Mapper;
 use crate::message::Message;
 use crate::stub::{Args, Promise, Ref, Stub};
 use crate::value::{Error, ErrorKind, Value};
-use crate::wire::{Expr, ImportRef, PathKey, WireRef};
+use crate::wire::{Capture, Expr, ImportRef, PathKey, Remap, WireRef};
 
 /// One end of an RPC connection.
 ///
@@ -130,9 +131,16 @@ enum Command {
         sender: oneshot::Sender<Box<Error>>,
     },
     Drop(u64),
+    /// Runs a local result to completion.
+    Track(Arc<Pending>),
 }
 
 impl SessionLink {
+    /// Runs `pending` to completion, even if nobody awaits it.
+    pub(crate) fn track(&self, pending: Arc<Pending>) {
+        self.send(Command::Track(pending));
+    }
+
     fn send(&self, command: Command) {
         // Fails only once the session is gone, when there is nothing to do.
         let _ = self.commands.unbounded_send(command);
@@ -589,6 +597,7 @@ impl Session {
                     entry.on_broken.push(sender);
                 }
             },
+            Command::Track(pending) => self.track(&Hook::Pending(pending)),
             Command::Drop(handle) => self.release_handle(handle),
         }
     }
@@ -764,6 +773,34 @@ impl Session {
             WireRef::Pipeline(r) => {
                 Ref::Promise(Promise::from_hook(self.evaluate_import(r, true)?))
             }
+            WireRef::Remap(remap) => {
+                let Remap {
+                    id,
+                    path,
+                    captures,
+                    instructions,
+                } = *remap;
+                Mapper::validate(&instructions, captures.len())?;
+                let subject = self.export_hook(id)?;
+                let captures = captures
+                    .into_iter()
+                    .map(|capture| match capture {
+                        Capture::Import(id) => self.export_hook(id),
+                        Capture::Export(id) => match self.evaluate_ref(WireRef::Export(id))? {
+                            Ref::Stub(stub) => Ok(stub.hook),
+                            _ => unreachable!("exports evaluate to stubs"),
+                        },
+                    })
+                    .collect::<Result<_>>()?;
+                let mapper = Mapper {
+                    captures,
+                    instructions: instructions.into(),
+                    session: Some(self.link.clone()),
+                };
+                let hook = subject.map(path, mapper);
+                self.track(&hook);
+                Ref::Promise(Promise::from_hook(hook))
+            }
         })
     }
 
@@ -809,6 +846,25 @@ impl Session {
                     });
                     e.raw("]");
                 });
+            }
+            Op::Map(mapper) => {
+                let captures = mapper
+                    .captures
+                    .into_iter()
+                    .map(
+                        |hook| match self.devalue_ref(Ref::Stub(Stub::from_hook(hook))) {
+                            WireRef::Import(r) => Capture::Import(r.id),
+                            WireRef::Export(id) => Capture::Export(id),
+                            _ => unreachable!("stubs devalue as imports or exports"),
+                        },
+                    )
+                    .collect();
+                WireRef::Remap(Box::new(Remap {
+                    id,
+                    path,
+                    captures,
+                    instructions: mapper.instructions.to_vec(),
+                }))
             }
         };
         self.message(|e| {

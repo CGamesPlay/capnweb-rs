@@ -13,6 +13,8 @@ use futures::future::BoxFuture;
 
 use crate::Result;
 use crate::js;
+use crate::map::Mapper;
+use crate::record::Recorder;
 use crate::session::ImportToken;
 use crate::stub::{Args, DynTarget, Ref, Stub};
 use crate::value::{Error, Value};
@@ -22,6 +24,7 @@ use crate::wire::PathKey;
 pub(crate) enum Op {
     Get,
     Call(Args),
+    Map(Mapper),
 }
 
 impl Op {
@@ -29,6 +32,7 @@ impl Op {
         match self {
             Op::Get => hook.get(path),
             Op::Call(args) => hook.call(path, args),
+            Op::Map(mapper) => hook.map(path, mapper),
         }
     }
 }
@@ -47,6 +51,9 @@ pub(crate) enum Hook {
     Pending(Arc<Pending>),
     /// A rejected promise.
     Error(Arc<Error>),
+    /// A placeholder in a mapper function being recorded: its input (0) or
+    /// the result of a recorded instruction.
+    Variable(Arc<Recorder>, i64),
 }
 
 impl Hook {
@@ -62,6 +69,7 @@ impl Hook {
             Hook::Payload(p) => Arc::as_ptr(p) as usize,
             Hook::Pending(p) => Arc::as_ptr(p) as usize,
             Hook::Error(e) => Arc::as_ptr(e) as usize,
+            Hook::Variable(recorder, _) => Arc::as_ptr(recorder) as usize,
         }
     }
 
@@ -86,6 +94,7 @@ impl Hook {
             },
             Hook::Pending(pending) => pending.then(move |hook| hook.call(path, args)),
             Hook::Error(e) => Hook::Error(e.clone()),
+            Hook::Variable(..) => Hook::error(placeholder_used()),
         }
     }
 
@@ -102,7 +111,7 @@ impl Hook {
             Hook::Pending(pending) => pending
                 .resolution()
                 .is_some_and(|hook| hook.sends_calls(path)),
-            Hook::Target(_) | Hook::Error(_) => false,
+            Hook::Target(_) | Hook::Error(_) | Hook::Variable(..) => false,
         }
     }
 
@@ -118,6 +127,27 @@ impl Hook {
             },
             Hook::Pending(pending) => pending.then(move |hook| hook.get(path)),
             Hook::Error(e) => Hook::Error(e.clone()),
+            Hook::Variable(..) => Hook::error(placeholder_used()),
+        }
+    }
+
+    /// Applies `mapper` to the value at `path`.
+    pub(crate) fn map(&self, path: Vec<PathKey>, mapper: Mapper) -> Hook {
+        match self {
+            Hook::Target(_) if path.is_empty() => {
+                mapper.apply(Value::Ref(Ref::Stub(Stub::from_hook(self.clone()))))
+            }
+            Hook::Target(_) => self.get(path).map(Vec::new(), mapper),
+            Hook::Import(token) => token.call(path, Op::Map(mapper)),
+            Hook::Payload(value) => match follow(value, &path) {
+                Ok(Followed::Ref(hook, rest)) => hook.map(rest, mapper),
+                Ok(Followed::Value(Value::Ref(r))) => r.hook().map(Vec::new(), mapper),
+                Ok(Followed::Value(v)) => mapper.apply(v.clone()),
+                Err(e) => Hook::error(e),
+            },
+            Hook::Pending(pending) => pending.then(move |hook| hook.map(path, mapper)),
+            Hook::Error(e) => Hook::Error(e.clone()),
+            Hook::Variable(..) => Hook::error(placeholder_used()),
         }
     }
 
@@ -141,6 +171,7 @@ impl Hook {
                 let e = Box::new(Error::clone(e));
                 async move { Err(e) }.boxed()
             }
+            Hook::Variable(..) => async { Err(placeholder_used()) }.boxed(),
         }
     }
 
@@ -184,9 +215,20 @@ impl Hook {
             Hook::Error(e) => {
                 let _ = sender.send(Box::new(Error::clone(e)));
             }
+            Hook::Variable(..) => {
+                let _ = sender.send(placeholder_used());
+            }
             Hook::Target(_) => {}
         }
     }
+}
+
+fn placeholder_used() -> Box<Error> {
+    Box::new(Error::new(
+        "Error",
+        "Attempted to use an abstract placeholder from a mapper function. Please make sure your \
+         map function has no side effects.",
+    ))
 }
 
 fn call_target(target: Arc<dyn DynTarget>, mut path: Vec<PathKey>, args: Args) -> Hook {

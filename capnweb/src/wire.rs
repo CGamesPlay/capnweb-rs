@@ -21,6 +21,8 @@ pub(crate) enum WireRef {
     Import(ImportRef),
     /// `["pipeline", ...]`: a promise on one of the receiver's exports.
     Pipeline(ImportRef),
+    /// `["remap", ...]`: a `map()` over one of the receiver's exports.
+    Remap(Box<Remap>),
 }
 
 /// An expression as it appears on the wire: a [`Value`] whose references are
@@ -52,6 +54,9 @@ pub(crate) struct ErrorExpr {
     pub(crate) message: String,
     pub(crate) stack: Option<String>,
     pub(crate) props: IndexMap<String, Expr>,
+    /// See [`Error::thrown_value`]. Never encoded or decoded; carried so that
+    /// a value replayed by a local mapper keeps it.
+    pub(crate) thrown: Option<Box<Expr>>,
 }
 
 impl Expr {
@@ -79,10 +84,15 @@ impl Expr {
                     message,
                     stack,
                     props,
+                    thrown,
                 } = *e;
                 Value::Error(Box::new(Error {
                     stack,
                     props: expr_fields_into_values(props, f)?,
+                    thrown: match thrown {
+                        Some(v) => Some(Box::new(v.try_into_value(f)?)),
+                        None => None,
+                    },
                     ..Error::new(name, message)
                 }))
             }
@@ -95,6 +105,33 @@ impl Expr {
             )),
             Expr::Ref(r) => Value::Ref(f(r)?),
         })
+    }
+
+    /// Calls `f` on every reference in this expression, stopping at the first
+    /// error.
+    pub(crate) fn try_for_each_ref<E>(
+        &self,
+        f: &mut impl FnMut(&WireRef) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Expr::Array(items) | Expr::Set(items) => {
+                items.iter().try_for_each(|v| v.try_for_each_ref(f))
+            }
+            Expr::Object(fields) => fields.values().try_for_each(|v| v.try_for_each_ref(f)),
+            Expr::Error(e) => {
+                e.props.values().try_for_each(|v| v.try_for_each_ref(f))?;
+                match &e.thrown {
+                    Some(v) => v.try_for_each_ref(f),
+                    None => Ok(()),
+                }
+            }
+            Expr::Map(entries) => entries.iter().try_for_each(|(k, v)| {
+                k.try_for_each_ref(f)?;
+                v.try_for_each_ref(f)
+            }),
+            Expr::Ref(r) => f(r),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -115,6 +152,64 @@ fn expr_fields_into_values<E>(
         .collect()
 }
 
+impl Value {
+    /// Converts the references in this value with `f`.
+    pub(crate) fn into_expr(self, f: &mut impl FnMut(Ref) -> WireRef) -> Expr {
+        match self {
+            Value::Undefined => Expr::Undefined,
+            Value::Null => Expr::Null,
+            Value::Bool(b) => Expr::Bool(b),
+            Value::Number(n) => Expr::Number(n),
+            Value::BigInt(n) => Expr::BigInt(n),
+            Value::String(s) => Expr::String(s),
+            Value::Array(items) => Expr::Array(values_into_exprs(items, f)),
+            Value::Object(fields) => Expr::Object(value_fields_into_exprs(fields, f)),
+            Value::Bytes(b) => Expr::Bytes(b),
+            Value::Date(js::Date(ms)) => Expr::Date(ms),
+            Value::RegExp(re) => Expr::RegExp(re),
+            Value::Url(js::Url(href)) => Expr::Url(href),
+            Value::Error(e) => {
+                let Error {
+                    name,
+                    message,
+                    stack,
+                    props,
+                    thrown,
+                } = *e;
+                Expr::Error(Box::new(ErrorExpr {
+                    name,
+                    message,
+                    stack,
+                    props: value_fields_into_exprs(props, f),
+                    thrown: thrown.map(|v| Box::new(v.into_expr(f))),
+                }))
+            }
+            Value::Set(js::Set(items)) => Expr::Set(values_into_exprs(items, f)),
+            Value::Map(js::Map(entries)) => Expr::Map(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.into_expr(f), v.into_expr(f)))
+                    .collect(),
+            ),
+            Value::Ref(r) => Expr::Ref(f(r)),
+        }
+    }
+}
+
+fn values_into_exprs(items: Vec<Value>, f: &mut impl FnMut(Ref) -> WireRef) -> Vec<Expr> {
+    items.into_iter().map(|v| v.into_expr(f)).collect()
+}
+
+fn value_fields_into_exprs(
+    fields: IndexMap<String, Value>,
+    f: &mut impl FnMut(Ref) -> WireRef,
+) -> IndexMap<String, Expr> {
+    fields
+        .into_iter()
+        .map(|(k, v)| (k, v.into_expr(f)))
+        .collect()
+}
+
 /// The operands of an `import` or `pipeline` expression: a property path
 /// on an entry of the receiver's export table, optionally called.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +224,26 @@ pub(crate) struct ImportRef {
 pub enum PathKey {
     Name(String),
     Index(i64),
+}
+
+/// The operands of a `remap` expression.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Remap {
+    pub(crate) id: i64,
+    pub(crate) path: Vec<PathKey>,
+    pub(crate) captures: Vec<Capture>,
+    /// The mapper's instructions. Their references index the mapper's own
+    /// input, captures and results, not the session's tables.
+    pub(crate) instructions: Vec<Expr>,
+}
+
+/// A stub captured by a `remap` mapper function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capture {
+    /// An entry on the sender's import table.
+    Import(i64),
+    /// An entry on the sender's export table.
+    Export(i64),
 }
 
 /// Input that is not a valid Cap'n Web expression or message. The JS
@@ -244,6 +359,7 @@ fn decode_tagged(items: Vec<Json>, depth: usize) -> Result<Expr, DecodeError> {
         ("map", 2) => return decode_map(items, depth),
         ("export" | "promise", 2) => decode_simple_ref(tag, &items[1]),
         ("import" | "pipeline", 2..=4) => return decode_import(items, depth),
+        ("remap", 5) => return decode_remap(items, depth),
         _ => None,
     };
     decoded.ok_or_else(|| unknown(&items))
@@ -343,8 +459,34 @@ fn decode_import(items: Vec<Json>, depth: usize) -> Result<Expr, DecodeError> {
     }))
 }
 
+fn decode_remap(items: Vec<Json>, depth: usize) -> Result<Expr, DecodeError> {
+    let id = Json::as_i64(&items[1]).ok_or_else(|| unknown(&items))?;
+    let [_, _, path, captures, instructions] =
+        <[Json; 5]>::try_from(items).expect("caller checked the length");
+    let (Json::Array(captures), Json::Array(instructions)) = (captures, instructions) else {
+        return Err(DecodeError::new(
+            "remap captures and instructions must be arrays",
+        ));
+    };
+    Ok(Expr::Ref(WireRef::Remap(Box::new(Remap {
+        id,
+        path: decode_path(path)?,
+        captures: captures
+            .iter()
+            .map(decode_capture)
+            .collect::<Result<_, _>>()?,
+        instructions: instructions
+            .into_iter()
+            .map(|instruction| decode(instruction, depth + 1))
+            .collect::<Result<_, _>>()?,
+    }))))
+}
+
 fn is_promise(value: &Expr) -> bool {
-    matches!(value, Expr::Ref(WireRef::Promise(_) | WireRef::Pipeline(_)))
+    matches!(
+        value,
+        Expr::Ref(WireRef::Promise(_) | WireRef::Pipeline(_) | WireRef::Remap(_))
+    )
 }
 
 fn decode_path(json: Json) -> Result<Vec<PathKey>, DecodeError> {
@@ -364,6 +506,17 @@ fn decode_path(json: Json) -> Result<Vec<PathKey>, DecodeError> {
             )),
         })
         .collect()
+}
+
+fn decode_capture(json: &Json) -> Result<Capture, DecodeError> {
+    if let Some([Json::String(kind), id]) = json.as_array().map(Vec::as_slice) {
+        match (kind.as_str(), Json::as_i64(id)) {
+            ("import", Some(id)) => return Ok(Capture::Import(id)),
+            ("export", Some(id)) => return Ok(Capture::Export(id)),
+            _ => {}
+        }
+    }
+    Err(DecodeError::new(format!("unknown map capture: {json}")))
 }
 
 fn decode_bytes(b64: &Json, kind: Option<&Json>) -> Result<Option<Expr>, DecodeError> {
@@ -416,6 +569,7 @@ fn decode_error(items: Vec<Json>, depth: usize) -> Result<Expr, DecodeError> {
         message,
         stack,
         props,
+        thrown: None,
     })))
 }
 
@@ -513,6 +667,37 @@ mod tests {
             json!(["import", 3]),
             json!(["pipeline", 0, ["users", 2]]),
             json!(["pipeline", 1, ["square"], [5, [[1, 2]], ["export", -3]]]),
+            json!([
+                "remap",
+                1,
+                ["items"],
+                [["import", 2], ["export", -1]],
+                [
+                    ["pipeline", 0, ["id"]],
+                    ["pipeline", -1, ["lookup"], [["pipeline", 1]]]
+                ]
+            ]),
+            // Sent by JS 0.13.1 for a nested `map()`.
+            json!([
+                "remap",
+                3,
+                [],
+                [["import", 0], ["import", 0]],
+                [
+                    ["pipeline", -1, ["generateFibonacci"], [["pipeline", 0]]],
+                    [
+                        "remap",
+                        1,
+                        [],
+                        [["import", -2]],
+                        [
+                            ["pipeline", -1, ["generateFibonacci"], [["pipeline", 0]]],
+                            ["pipeline", 1]
+                        ]
+                    ],
+                    ["pipeline", 2]
+                ]
+            ]),
         ];
         for case in cases {
             assert_round_trip(case);
@@ -528,6 +713,24 @@ mod tests {
             Some(vec![PathKey::Name("f".into()), PathKey::Index(0)])
         );
         assert!(matches!(call.args.as_deref(), Some([Expr::Number(5.0)])));
+
+        let Expr::Ref(WireRef::Remap(remap)) = decode(json!([
+            "remap",
+            1,
+            [],
+            [["export", -1]],
+            [["pipeline", 0, ["id"]]]
+        ])) else {
+            panic!()
+        };
+        assert_eq!(remap.captures, [Capture::Export(-1)]);
+        let [Expr::Ref(WireRef::Pipeline(input))] = remap.instructions.as_slice() else {
+            panic!(
+                "instructions decode as expressions: {:?}",
+                remap.instructions
+            )
+        };
+        assert_eq!(input.id, 0);
     }
 
     #[test]
@@ -593,6 +796,7 @@ mod tests {
             (json!(["bytes", "!!!"]), "invalid base64"),
             (json!(["import", 1.5]), "unknown special value"),
             (json!(["import", 1, [true]]), "property path"),
+            (json!(["remap", 1, [], [["bogus", 1]], []]), "map capture"),
             (
                 json!({"nested": [[["date", "yesterday"]]]}),
                 "unknown special value",

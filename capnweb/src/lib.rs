@@ -3,7 +3,9 @@
 mod encode;
 mod hook;
 pub mod js;
+mod map;
 mod message;
+mod record;
 mod session;
 mod stub;
 mod typed;

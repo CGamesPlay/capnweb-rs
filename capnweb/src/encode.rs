@@ -7,7 +7,9 @@ use serde_json::Value as Json;
 use crate::js::{self, Bytes, BytesKind};
 use crate::stub::Ref;
 use crate::value::{Error, Value};
-use crate::wire::{BASE64, DecodeError, ErrorExpr, Expr, ImportRef, MAX_DATE_MS, PathKey, WireRef};
+use crate::wire::{
+    BASE64, Capture, DecodeError, ErrorExpr, Expr, ImportRef, MAX_DATE_MS, PathKey, WireRef,
+};
 
 /// Writes a value directly as wire JSON.
 pub(crate) struct Encoder<'a> {
@@ -264,6 +266,25 @@ impl<'a> Encoder<'a> {
             WireRef::Promise(id) => self.id_ref("promise", *id),
             WireRef::Import(import) => self.import("import", import),
             WireRef::Pipeline(import) => self.import("pipeline", import),
+            WireRef::Remap(remap) => {
+                self.raw(r#"["remap","#);
+                self.int(remap.id);
+                self.raw(",");
+                self.path(&remap.path);
+                self.raw(",[");
+                for (i, capture) in remap.captures.iter().enumerate() {
+                    if i > 0 {
+                        self.raw(",");
+                    }
+                    match capture {
+                        Capture::Import(id) => self.id_ref("import", *id),
+                        Capture::Export(id) => self.id_ref("export", *id),
+                    }
+                }
+                self.raw("],[");
+                self.items(&remap.instructions, Encoder::expr);
+                self.raw("]]");
+            }
         }
     }
 
