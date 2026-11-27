@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod encode;
+mod fetch;
 mod flow;
 mod hook;
 pub mod io;

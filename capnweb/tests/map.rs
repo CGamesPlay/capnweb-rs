@@ -7,6 +7,7 @@ mod common;
 
 use std::future::IntoFuture;
 
+use cgamesplay_capnweb::js;
 use cgamesplay_capnweb::{Error, ReadableStream, Result, Session, Stub, Target, Value};
 use common::*;
 use futures::FutureExt;
@@ -411,9 +412,13 @@ fn a_stream_inside_a_mapper_fails_the_map() {
         let stub = &harness.stub;
         let stream = || ReadableStream::new(futures::stream::empty());
 
-        let result = stub
-            .call("returnNumber", (1.0,))
-            .map(|i| stub.call("makeCounter", (i, stream())));
+        let result = stub.call("returnNumber", (1.0,)).map(|i| {
+            let blob = Value::Blob(js::Blob {
+                kind: String::new(),
+                body: stream(),
+            });
+            stub.call("makeCounter", (i, blob))
+        });
         assert_eq!(
             result.await.unwrap_err().message,
             "Cannot send ReadableStream inside a mapper function."

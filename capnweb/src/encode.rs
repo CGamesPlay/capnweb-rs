@@ -2,11 +2,13 @@
 
 use std::borrow::Cow;
 
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
+use crate::fetch::{Body, FetchExpr, Request, Response};
 use crate::js::{self, Bytes, BytesKind};
+use crate::stream::ReadableStream;
 use crate::stub::Ref;
-use crate::value::{Error, Value};
+use crate::value::{Error, Substituted, Value};
 use crate::wire::{
     BASE64, Capture, DecodeError, ErrorExpr, Expr, ImportRef, MAX_DATE_MS, PathKey, WireRef,
 };
@@ -18,6 +20,9 @@ pub(crate) struct Encoder<'a> {
     /// Why the value cannot be sent, if it holds a promise where its
     /// result cannot be substituted.
     misplaced: Option<Cow<'static, str>>,
+    /// Why the value cannot be sent to a peer, if it holds a Blob where a
+    /// JS receiver cannot substitute it.
+    misplaced_for_peer: Option<&'static str>,
 }
 
 /// What an [`Encoder`] does with the references it meets.
@@ -35,6 +40,8 @@ enum Refs<'a> {
 pub(crate) struct Encoded {
     text: Vec<u8>,
     refs: Vec<(usize, Ref)>,
+    /// See [`Encoder::misplaced_for_peer`].
+    pub(crate) misplaced_for_peer: Option<&'static str>,
 }
 
 impl Encoded {
@@ -99,6 +106,7 @@ impl<'a> Encoder<'a> {
             out: Vec::new(),
             refs: Refs::Deferred(Vec::new()),
             misplaced: None,
+            misplaced_for_peer: None,
         }
     }
 
@@ -108,6 +116,7 @@ impl<'a> Encoder<'a> {
             out: Vec::new(),
             refs: Refs::Export(f),
             misplaced: None,
+            misplaced_for_peer: None,
         }
     }
 
@@ -118,6 +127,7 @@ impl<'a> Encoder<'a> {
             out: Vec::new(),
             refs: Refs::Forbidden,
             misplaced: None,
+            misplaced_for_peer: None,
         }
     }
 
@@ -136,6 +146,7 @@ impl<'a> Encoder<'a> {
         Ok(Encoded {
             text: self.out,
             refs,
+            misplaced_for_peer: self.misplaced_for_peer,
         })
     }
 
@@ -148,9 +159,13 @@ impl<'a> Encoder<'a> {
         if let Some(message) = other.misplaced {
             self.misplaced(message);
         }
+        if let Some(message) = other.misplaced_for_peer {
+            self.misplaced_for_peer.get_or_insert(message);
+        }
         Encoded {
             text: other.out,
             refs,
+            misplaced_for_peer: None,
         }
         .write_to(self);
     }
@@ -216,19 +231,23 @@ impl<'a> Encoder<'a> {
             Value::Url(js::Url(href)) => self.tagged("url", |e| e.string(href)),
             Value::Error(error) => self.error(error),
             Value::Set(js::Set(items)) => self.tagged("set", |e| {
-                if items.iter().any(is_promise) {
-                    e.misplaced("Cannot pass a promise as an element of a Set.");
+                if let Some(s) = items.iter().find_map(Substituted::of) {
+                    e.substituted(s, s.in_set());
                 }
                 e.raw("[");
                 e.items(items, Encoder::value);
                 e.raw("]");
             }),
             Value::Map(js::Map(entries)) => {
-                if entries.iter().any(|(k, _)| is_promise(k)) {
-                    self.misplaced("Cannot pass a promise as a key of a Map.");
+                if let Some(s) = entries.iter().find_map(|(k, _)| Substituted::of(k)) {
+                    self.substituted(s, s.as_map_key());
                 }
                 self.map(entries, Encoder::value);
             }
+            Value::Blob(js::Blob { kind, body }) => self.blob(kind, |e| e.readable(body)),
+            Value::Headers(js::Headers(headers)) => self.tagged("headers", |e| e.pairs(headers)),
+            Value::Request(r) => self.request(r, Self::readable_body),
+            Value::Response(r) => self.response(r, Self::readable_body),
             Value::Ref(r) => self.reference(r.clone()),
         }
     }
@@ -259,6 +278,9 @@ impl<'a> Encoder<'a> {
                 e.raw("]");
             }),
             Expr::Map(entries) => self.map(entries, Encoder::expr),
+            Expr::Blob(kind, body) => self.blob(kind, |e| e.wire_ref(body)),
+            Expr::Headers(headers) => self.tagged("headers", |e| e.pairs(headers)),
+            Expr::Fetch(fetch) => self.fetch_expr(fetch),
             Expr::Ref(r) => self.wire_ref(r),
         }
     }
@@ -353,6 +375,20 @@ impl<'a> Encoder<'a> {
 
     pub(crate) fn misplaced(&mut self, message: impl Into<Cow<'static, str>>) {
         self.misplaced.get_or_insert(message.into());
+    }
+
+    /// Notes a Set element or Map key that a JS receiver would substitute.
+    fn substituted(&mut self, substituted: Substituted, message: &'static str) {
+        match substituted {
+            Substituted::Promise => self.misplaced(message),
+            Substituted::Blob => {
+                self.misplaced_for_peer.get_or_insert(message);
+            }
+        }
+    }
+
+    fn readable(&mut self, stream: &ReadableStream) {
+        self.reference(Ref::Readable(stream.clone()));
     }
 
     fn tagged(&mut self, tag: &str, operands: impl FnOnce(&mut Self)) {
@@ -489,6 +525,29 @@ impl<'a> Encoder<'a> {
         }
     }
 
+    fn blob(&mut self, kind: &str, body: impl FnOnce(&mut Self)) {
+        self.tagged("blob", |e| {
+            e.string(kind);
+            e.raw(",");
+            body(e);
+        });
+    }
+
+    fn pairs(&mut self, pairs: &[(String, String)]) {
+        self.raw("[");
+        for (i, (k, v)) in pairs.iter().enumerate() {
+            if i > 0 {
+                self.raw(",");
+            }
+            self.raw("[");
+            self.string(k);
+            self.raw(",");
+            self.string(v);
+            self.raw("]");
+        }
+        self.raw("]");
+    }
+
     fn import(&mut self, tag: &str, import: &ImportRef) {
         self.raw("[");
         self.string(tag);
@@ -510,14 +569,110 @@ impl<'a> Encoder<'a> {
         }
         self.raw("]");
     }
+
+    fn readable_body(&mut self, stream: &ReadableStream) {
+        self.reference(Ref::Readable(stream.clone()));
+    }
+
+    fn fetch_expr(&mut self, fetch: &FetchExpr) {
+        let stream = |e: &mut Self, r: &WireRef| e.wire_ref(r);
+        match fetch {
+            FetchExpr::Request(r) => self.request(r, stream),
+            FetchExpr::Response(r) => self.response(r, stream),
+        }
+    }
+
+    /// Writes `r`, whose stream body `stream` writes.
+    fn request<S>(&mut self, r: &Request<S>, stream: impl Fn(&mut Self, &S)) {
+        self.tagged("request", |e| {
+            e.string(&r.url);
+            e.raw(",{");
+            let mut fields = Vec::new();
+            if r.method != "GET" {
+                e.field_name(&mut fields, "method");
+                e.string(&r.method);
+            }
+            if !r.headers.is_empty() {
+                e.field_name(&mut fields, "headers");
+                e.pairs(&r.headers);
+            }
+            if let Some(body) = &r.body {
+                e.field_name(&mut fields, "body");
+                e.body(body, stream);
+                // Node's `Request` constructor requires `duplex` for a stream
+                // body, and the JS decoder does not supply it.
+                if matches!(body, Body::Stream(_)) && !r.init.contains_key("duplex") {
+                    e.field_name(&mut fields, "duplex");
+                    e.string("half");
+                }
+            }
+            e.init_fields(&mut fields, &r.init, &["method", "headers", "body"]);
+            e.raw("}");
+        });
+    }
+
+    /// Writes `r`, whose stream body `stream` writes.
+    fn response<S>(&mut self, r: &Response<S>, stream: impl Fn(&mut Self, &S)) {
+        self.tagged("response", |e| {
+            match &r.body {
+                Some(body) => e.body(body, stream),
+                None => e.null(),
+            }
+            e.raw(",{");
+            let mut fields = Vec::new();
+            if r.status != 200 {
+                e.field_name(&mut fields, "status");
+                e.int(r.status.into());
+            }
+            if !r.status_text.is_empty() {
+                e.field_name(&mut fields, "statusText");
+                e.string(&r.status_text);
+            }
+            if !r.headers.is_empty() {
+                e.field_name(&mut fields, "headers");
+                e.pairs(&r.headers);
+            }
+            e.init_fields(&mut fields, &r.init, &["status", "statusText", "headers"]);
+            e.raw("}");
+        });
+    }
+
+    fn body<S>(&mut self, body: &Body<S>, stream: impl Fn(&mut Self, &S)) {
+        match body {
+            Body::Text(s) => self.string(s),
+            Body::Bytes(data) => self.bytes(data),
+            Body::Stream(s) => stream(self, s),
+        }
+    }
+
+    /// Writes the fields of `init` other than `reserved` that are not
+    /// written already.
+    fn init_fields<'k>(
+        &mut self,
+        fields: &mut Vec<&'k str>,
+        init: &'k Map<String, Json>,
+        reserved: &[&str],
+    ) {
+        for (key, value) in init {
+            if !reserved.contains(&key.as_str()) && !fields.contains(&key.as_str()) {
+                self.field_name(fields, key);
+                serde_json::to_writer(&mut self.out, value).expect("writing to memory cannot fail");
+            }
+        }
+    }
+
+    fn field_name<'k>(&mut self, fields: &mut Vec<&'k str>, name: &'k str) {
+        if !fields.is_empty() {
+            self.raw(",");
+        }
+        fields.push(name);
+        self.string(name);
+        self.raw(":");
+    }
 }
 
 /// Values JS stringifies as plain integers; `f64` holds them exactly.
 const MAX_SAFE_INTEGER: f64 = 9007199254740991.0;
-
-fn is_promise(value: &Value) -> bool {
-    matches!(value, Value::Ref(Ref::Promise(_)))
-}
 
 /// Whether a value holds a reference, which keeps it out of an error's
 /// properties.
@@ -530,6 +685,9 @@ fn contains_ref(value: &Value) -> bool {
             .iter()
             .any(|(k, v)| contains_ref(k) || contains_ref(v)),
         Value::Error(e) => e.props.values().any(contains_ref),
+        Value::Blob(_) => true,
+        Value::Request(r) => matches!(r.body, Some(Body::Stream(_))),
+        Value::Response(r) => matches!(r.body, Some(Body::Stream(_))),
         _ => false,
     }
 }

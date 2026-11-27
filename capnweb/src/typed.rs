@@ -37,6 +37,7 @@ use serde::de::{
 use serde::ser::{self, Serialize, Serializer};
 
 use crate::encode::Encoder;
+use crate::fetch::{Request, Response};
 use crate::js::{self, BigInt, Bytes, BytesKind, RegExp};
 use crate::stream::{ReadableStream, WritableStream};
 use crate::stub::{Promise, Ref, Stub};
@@ -217,6 +218,10 @@ fn type_name(value: &Value) -> &'static str {
         Value::Error(_) => "Error",
         Value::Set(_) => "Set",
         Value::Map(_) => "Map",
+        Value::Blob(_) => "Blob",
+        Value::Headers(_) => "Headers",
+        Value::Request(_) => "Request",
+        Value::Response(_) => "Response",
         Value::Ref(Ref::Stub(_)) => "stub",
         Value::Ref(Ref::Promise(_)) => "promise",
         Value::Ref(Ref::Writable(_)) => "WritableStream",
@@ -352,6 +357,10 @@ whole_serde!(BigInt, BigInt, "a bigint");
 whole_serde!(RegExp, RegExp, "a RegExp");
 whole_serde!(js::Date, Date, "a Date");
 whole_serde!(js::Url, Url, "a URL");
+whole_serde!(js::Headers, Headers, "a Headers");
+whole_serde!(js::Blob, Blob, "a Blob");
+whole_serde!(Request, Request, "a Request", boxed);
+whole_serde!(Response, Response, "a Response", boxed);
 whole_serde!(Error, Error, "an Error", boxed);
 
 impl<K: Serialize, V: Serialize> Serialize for js::Map<K, V> {

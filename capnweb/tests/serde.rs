@@ -5,7 +5,9 @@ mod common;
 use std::collections::HashMap;
 
 use cgamesplay_capnweb::js::{self, Bytes, BytesKind};
-use cgamesplay_capnweb::{Error, Result, Stub, Target, Value, from_args, from_value, to_value};
+use cgamesplay_capnweb::{
+    Error, ReadableStream, Result, Stub, Target, Value, from_args, from_value, to_value,
+};
 use common::*;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -315,7 +317,10 @@ struct JsTypes {
     re: js::RegExp,
     at: js::Date,
     url: js::Url,
+    headers: js::Headers,
     error: Error,
+    request: js::Request,
+    response: js::Response,
     counts: js::Map<String, f64>,
     tags: js::Set<String>,
 }
@@ -330,7 +335,22 @@ fn js_types_round_trip_through_structs() {
         },
         at: js::Date(1234.0),
         url: js::Url("https://example.com/".into()),
+        headers: js::Headers(vec![("x-a".into(), "1".into())]),
         error: Error::type_error("bad"),
+        request: js::Request {
+            url: "https://example.com/".into(),
+            method: "POST".into(),
+            headers: vec![],
+            body: Some(js::Body::Text("hi".into())),
+            init: Default::default(),
+        },
+        response: js::Response {
+            status: 404,
+            status_text: "Not Found".into(),
+            headers: vec![],
+            body: None,
+            init: Default::default(),
+        },
         counts: js::Map(vec![("a".into(), 1.0), ("b".into(), 2.0)]),
         tags: js::Set(vec!["x".into()]),
     };
@@ -362,6 +382,16 @@ fn collections_carry_capabilities_and_check_their_entries() {
         let error = from_value::<js::Set<f64>>(set).unwrap_err();
         assert_eq!(error.message, "invalid type: string \"x\", expected f64");
     });
+}
+
+#[test]
+fn blobs_round_trip_with_their_stream() {
+    let blob = js::Blob {
+        kind: "text/plain".into(),
+        body: ReadableStream::new(futures::stream::empty()),
+    };
+    let decoded: js::Blob = from_value(to_value(&blob).unwrap()).unwrap();
+    assert_eq!(decoded, blob);
 }
 
 /// `Map<string, number> | Map<string, string>`.

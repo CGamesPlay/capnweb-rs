@@ -1,22 +1,25 @@
-//! Promises and stubs inside Sets and Maps, ported from the "promises, Blobs,
-//! and stubs inside a Set" and "promises, Blobs, and stubs inside a Map"
-//! blocks of `__tests__/index.test.ts` in https://github.com/cloudflare/capnweb
-//! at capnweb@0.13.1. Each test names the `it` case it ports. The Blob cases
-//! do not apply, because this crate does not support Blobs.
+//! Promises, Blobs and stubs inside Sets and Maps, ported from the "promises,
+//! Blobs, and stubs inside a Set" and "promises, Blobs, and stubs inside a
+//! Map" blocks of `__tests__/index.test.ts` in
+//! https://github.com/cloudflare/capnweb at capnweb@0.13.1. Each test names
+//! the `it` case it ports.
 //!
 //! A promise is delivered by substituting its result where it sits, which is
 //! not possible for a Set element or a Map key, so calls reject such
 //! arguments before sending them. JS throws synchronously; here the returned
-//! promise rejects.
+//! promise rejects. A JS receiver gets a Blob behind a promise, so a Blob
+//! cannot be sent there either, though a local object accepts it.
 
 mod common;
 
 use cgamesplay_capnweb::js;
-use cgamesplay_capnweb::{Promise, Ref, Result, Stub, Target, Value};
+use cgamesplay_capnweb::{Promise, ReadableStream, Ref, Result, Stub, Target, Value, pipe};
 use common::*;
 
 const SET_ERROR: &str = "Cannot pass a promise as an element of a Set.";
 const MAP_ERROR: &str = "Cannot pass a promise as a key of a Map.";
+const BLOB_SET_ERROR: &str = "Cannot serialize a Blob as an element of a Set.";
+const BLOB_MAP_ERROR: &str = "Cannot serialize a Blob as a key of a Map.";
 
 /// Port of `SetTarget` and `MapTarget`, for both kinds of container.
 struct ContainerTarget;
@@ -36,6 +39,15 @@ impl Target for ContainerTarget {
                 let square = Stub::new(ContainerTarget).call("square", (3.0,));
                 Ok(Value::Set(js::Set(vec![promise_value(&square)])))
             }
+            // Both ends of a pipe, so the caller can write to one.
+            "makePipe" => {
+                let (writable, readable) = pipe();
+                Ok(Value::Array(vec![
+                    Value::Ref(Ref::Writable(writable)),
+                    Value::Ref(Ref::Readable(readable)),
+                ]))
+            }
+            "makeBlobKeyMap" => Ok(Value::Map(js::Map(vec![(blob(), text("value"))]))),
             "makeCounter" => Ok(stub_value(&Stub::new(Counter::new(expect_num(&args[0]))))),
             // Returns the stub inside a Set and as a Map key.
             "bounce" => Ok(Value::Array(vec![
@@ -75,6 +87,13 @@ fn text(s: &str) -> Value {
 
 fn object(key: &str, value: Value) -> Value {
     Value::Object([(key.to_owned(), value)].into_iter().collect())
+}
+
+fn blob() -> Value {
+    Value::Blob(js::Blob {
+        kind: String::new(),
+        body: ReadableStream::new(futures::stream::empty()),
+    })
 }
 
 /// The error message `promise` rejects with.
@@ -135,6 +154,89 @@ fn rejects_a_promise_in_a_set_returned_to_the_caller() {
         // The session still works.
         let result = harness.stub.call("square", (2.0,)).await;
         assert_eq!(result, Ok(num(4.0)));
+    });
+}
+
+// Set: "rejects a Blob sent inside a Set"
+// Map: "rejects a Blob sent as a Map key"
+#[test]
+fn rejects_a_blob_sent_inside_a_set_or_as_a_map_key() {
+    run(|spawner| async move {
+        let harness = Harness::new(&spawner, Stub::new(ContainerTarget));
+        let stream = Value::Ref(Ref::Readable(ReadableStream::new(futures::stream::empty())));
+        let set = Value::Set(js::Set(vec![stream, blob()]));
+        let rejected = harness.stub.call("inspect", (set,));
+        assert_eq!(rejection(rejected).await, BLOB_SET_ERROR);
+        let map = Value::Map(js::Map(vec![(blob(), text("value"))]));
+        let rejected = harness.stub.call("inspect", (map,));
+        assert_eq!(rejection(rejected).await, BLOB_MAP_ERROR);
+
+        // Neither call was sent, and neither opened a pipe for its streams.
+        assert_eq!(harness.stub.call("square", (2.0,)).await, Ok(num(4.0)));
+        assert_eq!(harness.logged("c>s", "push").len(), 1);
+        assert!(harness.logged("c>s", "pipe").is_empty());
+    });
+}
+
+// Not upstream: a call made on a local promise before it resolves to a
+// remote stub is forwarded once it does, and its arguments are checked like
+// those of a direct call.
+#[test]
+fn rejects_a_blob_in_a_set_forwarded_to_the_peer() {
+    run(|spawner| async move {
+        let harness = Harness::new(&spawner, Stub::new(ContainerTarget));
+        let remote = stub_value(&harness.stub);
+        let forwarder = Stub::from_fn(move |_args: Vec<Value>| {
+            let remote = remote.clone();
+            async move { Ok(remote) }
+        });
+        let rejected = forwarder
+            .apply(())
+            .call("inspect", (Value::Set(js::Set(vec![blob()])),));
+        assert_eq!(rejection(rejected).await, BLOB_SET_ERROR);
+        assert!(harness.logged("c>s", "push").is_empty());
+    });
+}
+
+// Not upstream: a stream chunk goes to the peer like a call argument.
+#[test]
+fn rejects_a_blob_in_a_set_written_to_a_remote_stream() {
+    run(|spawner| async move {
+        let harness = Harness::new(&spawner, Stub::new(ContainerTarget));
+        let Ok(Value::Array(ends)) = harness.stub.call("makePipe", ()).await else {
+            panic!("expected both ends of a pipe");
+        };
+        let Value::Ref(Ref::Writable(writable)) = &ends[0] else {
+            panic!("expected a writable stream, got {:?}", ends[0]);
+        };
+        let error = writable
+            .write(Value::Set(js::Set(vec![blob()])))
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, BLOB_SET_ERROR);
+        assert!(harness.logged("c>s", "stream").is_empty());
+    });
+}
+
+// Map: "rejects a Blob key in a Map returned to the caller"
+#[test]
+fn rejects_a_blob_key_in_a_map_returned_to_the_caller() {
+    run(|spawner| async move {
+        let harness = Harness::new(&spawner, Stub::new(ContainerTarget));
+        let rejected = harness.stub.call("makeBlobKeyMap", ());
+        assert_eq!(rejection(rejected).await, BLOB_MAP_ERROR);
+    });
+}
+
+// Set: "accepts a Blob in a Set passed to a local stub"
+#[test]
+fn accepts_a_blob_in_a_set_passed_to_a_local_stub() {
+    run(|_| async move {
+        let set = Value::Set(js::Set(vec![blob()]));
+        let result = Stub::new(ContainerTarget)
+            .call("inspect", (set.clone(),))
+            .await;
+        assert_eq!(result, Ok(set));
     });
 }
 

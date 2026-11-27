@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use serde_json::Value as Json;
 
 use crate::encode::Encoder;
+use crate::fetch::{self, FetchExpr};
 use crate::js::{self, BigInt, Bytes, BytesKind, RegExp};
 use crate::stub::Ref;
 use crate::value::{Error, Value};
@@ -47,6 +48,10 @@ pub(crate) enum Expr {
     Error(Box<ErrorExpr>),
     Set(Vec<Expr>),
     Map(Vec<(Expr, Expr)>),
+    /// A blob's MIME type and body, which is always a stream.
+    Blob(String, WireRef),
+    Headers(Vec<(String, String)>),
+    Fetch(Box<FetchExpr>),
     Ref(WireRef),
 }
 
@@ -106,6 +111,12 @@ impl Expr {
                     .map(|(k, v)| Ok((k.try_into_value(f)?, v.try_into_value(f)?)))
                     .collect::<Result<_, E>>()?,
             )),
+            Expr::Blob(kind, body) => Value::Blob(js::Blob {
+                kind,
+                body: fetch::into_readable(f(body)?),
+            }),
+            Expr::Headers(headers) => Value::Headers(js::Headers(headers)),
+            Expr::Fetch(e) => e.try_into_value(f)?,
             Expr::Ref(r) => Value::Ref(f(r)?),
         })
     }
@@ -132,6 +143,8 @@ impl Expr {
                 k.try_for_each_ref(f)?;
                 v.try_for_each_ref(f)
             }),
+            Expr::Blob(_, r) => f(r),
+            Expr::Fetch(e) => e.try_for_each_ref(f),
             Expr::Ref(r) => f(r),
             _ => Ok(()),
         }
@@ -194,6 +207,10 @@ impl Value {
                     .map(|(k, v)| (k.into_expr(f), v.into_expr(f)))
                     .collect(),
             ),
+            Value::Blob(js::Blob { kind, body }) => Expr::Blob(kind, f(Ref::Readable(body))),
+            Value::Headers(js::Headers(headers)) => Expr::Headers(headers),
+            Value::Request(r) => Expr::Fetch(Box::new(FetchExpr::from_request(*r, f))),
+            Value::Response(r) => Expr::Fetch(Box::new(FetchExpr::from_response(*r, f))),
             Value::Ref(r) => Expr::Ref(f(r)),
         }
     }
@@ -362,6 +379,10 @@ fn decode_tagged(items: Vec<Json>, depth: usize) -> Result<Expr, DecodeError> {
         ("export" | "promise" | "writable" | "readable", 2) => decode_simple_ref(tag, &items[1]),
         ("import" | "pipeline", 2..=4) => return decode_import(items, depth),
         ("remap", 5) => return decode_remap(items, depth),
+        ("blob", 3) => return fetch::decode_blob(items, depth),
+        ("headers", 2) => return fetch::decode_headers(items),
+        ("request", 3) => return fetch::decode_request(items, depth),
+        ("response", 3) => return fetch::decode_response(items, depth),
         _ => None,
     };
     decoded.ok_or_else(|| unknown(&items))
@@ -832,5 +853,131 @@ mod tests {
             sets = json!(["set", [sets]]);
         }
         assert_eq!(decode(sets.clone()).to_text(), sets.to_string());
+    }
+
+    #[test]
+    fn fetch_values_round_trip() {
+        for case in [
+            // Upstream SERIALIZE_TEST_CASES for Fetch types.
+            json!(["headers", []]),
+            json!(["request", "http://example.com/", {"method": "HEAD"}]),
+            json!(["response", null, {"statusText": "OK"}]),
+            // Not upstream.
+            json!(["headers", [["a", "1"], ["A", "2"], ["a", "3"]]]),
+            json!(["blob", "text/plain", ["readable", 4]]),
+            json!(["request", "https://x/", {}]),
+            json!([
+                "request",
+                "https://x/",
+                {
+                    "method": "POST",
+                    "headers": [["content-type", "text/plain"]],
+                    "body": ["readable", 2],
+                    "duplex": "half",
+                    "mode": "no-cors",
+                    "cf": {"list": [1, 2], "nested": {"k": null}}
+                }
+            ]),
+            json!(["request", "https://x/", {"method": "PUT", "body": ["bytes", "AQI"]}]),
+            json!(["response", null, {}]),
+            json!([
+                "response",
+                "hi",
+                {"status": 404, "statusText": "Not Found", "headers": [["x", "y"]], "encodeBody": "manual"}
+            ]),
+        ] {
+            assert_round_trip(case);
+        }
+
+        let Expr::Fetch(request) = decode(json!(["request", "https://x/", {"mode": "cors"}]))
+        else {
+            panic!()
+        };
+        let FetchExpr::Request(fetch::Request { method, init, .. }) = *request else {
+            panic!()
+        };
+        assert_eq!(method, "GET");
+        assert_eq!(Json::Object(init), json!({"mode": "cors"}));
+
+        let Expr::Fetch(response) = decode(json!(["response", ["bytes", "AQI"], {}])) else {
+            panic!()
+        };
+        let FetchExpr::Response(fetch::Response {
+            status,
+            status_text,
+            body,
+            ..
+        }) = *response
+        else {
+            panic!()
+        };
+        assert_eq!((status, status_text.as_str()), (200, ""));
+        assert_eq!(body, Some(fetch::Body::Bytes(vec![1, 2])));
+    }
+
+    #[test]
+    fn encoding_a_request_derives_init_from_the_typed_fields() {
+        let request = |body, init: Json| {
+            let Json::Object(init) = init else { panic!() };
+            Expr::Fetch(Box::new(FetchExpr::Request(fetch::Request {
+                url: "u".into(),
+                method: "POST".into(),
+                headers: Vec::new(),
+                body,
+                init,
+            })))
+            .encode()
+        };
+        let stream = || Some(fetch::Body::Stream(WireRef::Readable(1)));
+        assert_eq!(
+            request(stream(), json!({})),
+            json!(["request", "u", {"method": "POST", "body": ["readable", 1], "duplex": "half"}])
+        );
+        assert_eq!(
+            request(stream(), json!({"duplex": "full"})),
+            json!(["request", "u", {"method": "POST", "body": ["readable", 1], "duplex": "full"}])
+        );
+        assert_eq!(
+            request(Some(fetch::Body::Text("t".into())), json!({})),
+            json!(["request", "u", {"method": "POST", "body": "t"}])
+        );
+        // Keys of the typed fields in init are ignored.
+        assert_eq!(
+            request(
+                None,
+                json!({"method": "PUT", "headers": [["a", "1"]], "body": ["readable", 3], "mode": "cors"})
+            ),
+            json!(["request", "u", {"method": "POST", "mode": "cors"}])
+        );
+    }
+
+    #[test]
+    fn falsy_init_fields_are_ignored_like_js() {
+        decode(json!(["request", "u", {"signal": false, "headers": ""}]));
+        decode(json!(["response", null, {"webSocket": 0, "headers": null}]));
+    }
+
+    #[test]
+    fn malformed_fetch_values_are_rejected() {
+        for json in [
+            json!(["blob", "t", "text"]),
+            json!(["blob", 1, ["readable", 1]]),
+            json!(["headers", [["a"]]]),
+            json!(["headers", {"a": "1"}]),
+            json!(["request", 1, {}]),
+            json!(["request", "u", null]),
+            json!(["request", "u", {"method": 1}]),
+            json!(["request", "u", {"body": ["date", 0]}]),
+            json!(["request", "u", {"body": ["bytes", "AAAA", "Int32Array"]}]),
+            json!(["request", "u", {"signal": ["export", -1]}]),
+            json!(["request", "u", {"headers": [["a", 1]]}]),
+            json!(["response", 1, {}]),
+            json!(["response", null, {"status": 70000}]),
+            json!(["response", null, {"status": 200.5}]),
+            json!(["response", null, {"statusText": 1}]),
+            json!(["response", null, {"webSocket": ["export", -1]}]),
+        ] {
+            decode_err(json);
+        }
     }
 }

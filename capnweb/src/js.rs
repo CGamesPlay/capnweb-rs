@@ -6,6 +6,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+pub use crate::fetch::{Body, Request, Response};
+use crate::stream::ReadableStream;
+
 /// A JS `bigint`.
 ///
 /// The value is kept as canonical decimal text: an optional `-` followed by
@@ -178,3 +181,23 @@ pub struct Map<K, V>(pub Vec<(K, V)>);
 /// A JS `Set`, in insertion order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Set<T>(pub Vec<T>);
+
+/// JS `Headers`.
+///
+/// The name and value pairs are kept in order with duplicates, and are not
+/// normalized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Headers(pub Vec<(String, String)>);
+
+/// A JS `Blob`.
+///
+/// Unlike JS, the blob does not need to be fully read before it can be
+/// instantiated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blob {
+    /// The MIME type.
+    pub kind: String,
+    /// The bytes, as they arrive. A failure to deliver them is an error
+    /// from the stream.
+    pub body: ReadableStream,
+}

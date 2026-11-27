@@ -623,6 +623,13 @@ impl Session {
                         self.track(&hook);
                         Handle::Hook(hook)
                     }
+                    Some(Handle::Import(_))
+                        if let Op::Call(Args::Values(args)) = &op
+                            && let Some(message) =
+                                args.iter().find_map(|arg| arg.misplaced(true)) =>
+                    {
+                        Handle::Hook(Hook::error(Error::type_error(message)))
+                    }
                     Some(Handle::Import(id)) => {
                         let message = self.op_message("push", id, path, op);
                         self.send(message);
@@ -735,7 +742,15 @@ impl Session {
                 );
             }
             Some(Handle::Import(id)) => {
-                let message = self.op_message("stream", id, path, Op::Call(Args::Values(args())));
+                let args = args();
+                if let Some(message) = args.iter().find_map(|arg| arg.misplaced(true)) {
+                    let error = Box::new(Error::type_error(message));
+                    writer.fail(error.clone());
+                    let _ = result.send(Err(error));
+                    let _ = sent.send(());
+                    return;
+                }
+                let message = self.op_message("stream", id, path, Op::Call(Args::Values(args)));
                 // UTF-8 bytes; JS counts UTF-16 code units, which differs only
                 // for non-ASCII text.
                 let in_flight = writer.sent(message.len(), self.now());
@@ -866,7 +881,7 @@ impl Session {
         if let Some(entry) = self.tables.exports.get(&id) {
             let auto_release = entry.auto_release;
             let (tag, value) = match result {
-                Ok(value) => match value.misplaced_promise() {
+                Ok(value) => match value.misplaced(true) {
                     Some(message) => {
                         let error = Box::new(Error::type_error(message));
                         ("reject", Arc::new(error.into_rejection()))

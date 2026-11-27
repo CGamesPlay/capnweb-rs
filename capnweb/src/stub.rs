@@ -310,7 +310,7 @@ fn call(hook: &Hook, path: Vec<PathKey>, args: impl IntoArgs) -> Promise {
         Args::encode(&args).map_err(|message| Box::new(Error::type_error(message)))
     } else {
         args.into_values().and_then(
-            |args| match args.iter().find_map(Value::misplaced_promise) {
+            |args| match args.iter().find_map(|arg| arg.misplaced(false)) {
                 Some(message) => Err(Box::new(Error::type_error(message))),
                 None => Ok(Args::Values(args)),
             },
@@ -337,7 +337,11 @@ impl Args {
         e.raw("[");
         args.encode_args(&mut e);
         e.raw("]");
-        Ok(Args::Encoded(e.into_encoded()?))
+        let encoded = e.into_encoded()?;
+        if let Some(message) = encoded.misplaced_for_peer {
+            return Err(message.into());
+        }
+        Ok(Args::Encoded(encoded))
     }
 
     pub(crate) fn into_values(self) -> Result<Vec<Value>> {
