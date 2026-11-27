@@ -4,6 +4,7 @@ members = [
     "axum",
     "capnweb",
     "dev/bench",
+    "dev/codegen-fixture",
     "dev/interop",
     "reqwest",
     "tungstenite",

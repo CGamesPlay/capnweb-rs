@@ -1,0 +1,20 @@
+{
+  "name": "@cgamesplay/capnweb-codegen-rs",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Generates typed Rust bindings for cgamesplay-capnweb from TypeScript interfaces",
+  "license": "MIT",
+  "bin": { "capnweb-codegen-rs": "dist/bin.js" },
+  "files": ["dist"],
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "typescript": "6.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1"
+  }
+}

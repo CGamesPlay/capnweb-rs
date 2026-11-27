@@ -2,6 +2,74 @@
 
 A Rust implementation of [Cap'n Web](https://github.com/cloudflare/capnweb), wire-compatible with the JavaScript library. This is an independent project, not affiliated with Cloudflare.
 
+- [`cgamesplay-capnweb`](capnweb): the core crate. It runs RPC sessions over any transport and performs no IO itself.
+- [`cgamesplay-capnweb-axum`](axum): an axum endpoint that serves both HTTP batch and WebSocket sessions.
+- [`cgamesplay-capnweb-reqwest`](reqwest): an HTTP batch client using reqwest.
+- [`cgamesplay-capnweb-tungstenite`](tungstenite): a WebSocket client using tokio-tungstenite.
+
+Given a server implementing this TypeScript API:
+
+```ts
+export interface User {
+  id: string;
+  name: string;
+}
+
+export interface Api {
+  authenticate(sessionToken: string): Promise<User>;
+  getFriendIds(userId: string): Promise<string[]>;
+  getUserName(userId: string): Promise<string>;
+}
+```
+
+A client can look up the name of each of the user's friends in a single round trip. The user's `id` is passed on before `authenticate` has returned, and `map` runs on the server, pairing each friend's ID with their name:
+
+```rust
+let user = api.call("authenticate", ("cookie-123",));
+let friend_ids = api.call("getFriendIds", (user.get("id"),));
+let friends = friend_ids.map(|id| (id.clone(), api.call("getUserName", (id,))));
+let friends = friends.await?; // [[id, name], ...]
+```
+
+## Code generation
+
+[`@cgamesplay/capnweb-codegen-rs`](codegen) generates typed Rust bindings from an API's TypeScript interfaces. For the `Api` above, it generates a handle type `Api` for calling the API and a trait `ApiServer` for implementing it.
+
+A client wraps its stub on the server's main object in an `Api`. Methods take and return typed promises, and a result's fields can be pipelined through `pipeline`:
+
+```rust
+let api = Api::from(stub);
+let user = api.authenticate("cookie-123");
+let friend_ids = api.get_friend_ids(user.pipeline.id());
+let friends = friend_ids.map(|id| (id.clone(), api.get_user_name(id)));
+let friends: Vec<(String, String)> = friends.await?;
+```
+
+A server implements `ApiServer`, and `Api::new` turns the implementation into an `Api` that can be offered as a session's main object:
+
+```rust
+struct MyApi;
+
+impl ApiServer for MyApi {
+    async fn authenticate(&self, session_token: String) -> Result<User> {
+        if session_token != "cookie-123" {
+            return Err(Error::msg("invalid session").into());
+        }
+        Ok(User { id: "u1".into(), name: "Ann".into() })
+    }
+
+    async fn get_friend_ids(&self, _user_id: String) -> Result<Vec<String>> {
+        Ok(vec!["u2".into(), "u3".into()])
+    }
+
+    async fn get_user_name(&self, user_id: String) -> Result<String> {
+        Ok(format!("User {user_id}"))
+    }
+}
+
+let main: Stub = Api::new(MyApi).into();
+```
+
 ## Differences from the JavaScript library
 
 The protocol does not specify resource limits. The JS library applies configurable defaults; this crate's limits are fixed:
@@ -23,6 +91,7 @@ Requires Rust, node, and [argc](https://github.com/sigoden/argc).
 ```sh
 argc setup   # install the JS capnweb used by the interop tests and benchmarks
 argc test    # run all tests
+argc codegen # regenerate the bindings in codegen-fixture
 argc check   # format, lint, build docs, and run all tests
 argc bench   # run the benchmarks; see `argc bench --help`
 ```
@@ -35,3 +104,5 @@ The benchmarks emulate network latency and bandwidth limits with `tc netem` betw
 - `axum/`, `reqwest/`, `tungstenite/`: the transport crates.
 - `dev/interop/`: test-only harness that runs the JS implementation as a peer for compatibility tests.
 - `dev/bench/`: throughput benchmarks of every pairing of Rust and JS sender and receiver.
+- `codegen/`: the `@cgamesplay/capnweb-codegen-rs` npm package, which generates typed Rust bindings from TypeScript interfaces.
+- `dev/codegen-fixture/`: test-only crate that checks the generated bindings against a JS peer.

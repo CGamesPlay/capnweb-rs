@@ -39,7 +39,7 @@ pub(crate) fn map<V: serde::Serialize>(hook: &Hook, mapper: impl FnOnce(Promise)
     });
     let result = {
         let _running = Running::start(recorder.clone());
-        crate::typed::to_value(&mapper(Promise::from_hook(Hook::Variable(
+        crate::convert::to_value(&mapper(Promise::from_hook(Hook::Variable(
             recorder.clone(),
             0,
         ))))

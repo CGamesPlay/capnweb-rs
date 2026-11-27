@@ -183,6 +183,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cgamesplay-capnweb-codegen-fixture"
+version = "0.0.0"
+dependencies = [
+ "cgamesplay-capnweb",
+ "cgamesplay-capnweb-interop",
+ "cgamesplay-capnweb-tungstenite",
+ "futures",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "cgamesplay-capnweb-interop"
 version = "0.0.0"
 dependencies = [

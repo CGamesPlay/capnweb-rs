@@ -1,0 +1,21 @@
+[package]
+name = "cgamesplay-capnweb-codegen-fixture"
+version = "0.0.0"
+description = "Bindings generated from protocol/fixture.ts, tested against a JS peer"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cgamesplay-capnweb = { path = "../../capnweb" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+cgamesplay-capnweb-interop = { path = "../interop" }
+cgamesplay-capnweb-tungstenite = { path = "../../tungstenite" }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }

@@ -128,7 +128,7 @@ macro_rules! tuple_args {
             #[allow(non_snake_case)]
             fn into_values(self) -> Result<Vec<Value>> {
                 let ($($name,)*) = self;
-                Ok(vec![$(crate::typed::to_value(&$name)?),*])
+                Ok(vec![$(crate::convert::to_value(&$name)?),*])
             }
         }
     };

@@ -1,0 +1,7 @@
+{
+  "tsconfig": "protocol/tsconfig.json",
+  "client": ["FixtureApi"],
+  "server": ["RustService"],
+  "prune": ["Opaque"],
+  "output": "src/protocol.rs"
+}
