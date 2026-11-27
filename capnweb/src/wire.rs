@@ -3,7 +3,6 @@ use std::fmt;
 use indexmap::IndexMap;
 use serde_json::Value as Json;
 
-#[cfg(test)]
 use crate::encode::Encoder;
 use crate::js::{self, BigInt, Bytes, BytesKind, RegExp};
 use crate::stub::Ref;
@@ -23,6 +22,10 @@ pub(crate) enum WireRef {
     Pipeline(ImportRef),
     /// `["remap", ...]`: a `map()` over one of the receiver's exports.
     Remap(Box<Remap>),
+    /// `["writable", id]`: the sender exports a writable stream.
+    Writable(i64),
+    /// `["readable", id]`: the readable end of a pipe the sender created.
+    Readable(i64),
 }
 
 /// An expression as it appears on the wire: a [`Value`] whose references are
@@ -288,7 +291,6 @@ impl Expr {
     }
 
     /// The expression as wire text.
-    #[cfg(test)]
     pub(crate) fn to_text(&self) -> String {
         let mut e = Encoder::plain();
         e.expr(self);
@@ -357,7 +359,7 @@ fn decode_tagged(items: Vec<Json>, depth: usize) -> Result<Expr, DecodeError> {
         ("error", 3..) => return decode_error(items, depth),
         ("set", 2) => return decode_set(items, depth),
         ("map", 2) => return decode_map(items, depth),
-        ("export" | "promise", 2) => decode_simple_ref(tag, &items[1]),
+        ("export" | "promise" | "writable" | "readable", 2) => decode_simple_ref(tag, &items[1]),
         ("import" | "pipeline", 2..=4) => return decode_import(items, depth),
         ("remap", 5) => return decode_remap(items, depth),
         _ => None,
@@ -401,6 +403,8 @@ fn decode_simple_ref(tag: &str, id: &Json) -> Option<Expr> {
     Some(Expr::Ref(match tag {
         "export" => WireRef::Export(id),
         "promise" => WireRef::Promise(id),
+        "writable" => WireRef::Writable(id),
+        "readable" => WireRef::Readable(id),
         _ => unreachable!(),
     }))
 }
@@ -677,6 +681,8 @@ mod tests {
                     ["pipeline", -1, ["lookup"], [["pipeline", 1]]]
                 ]
             ]),
+            json!(["writable", -4]),
+            json!(["readable", 5]),
             // Sent by JS 0.13.1 for a nested `map()`.
             json!([
                 "remap",

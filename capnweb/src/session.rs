@@ -16,6 +16,9 @@ use crate::encode::Encoder;
 use crate::hook::{Hook, Op, Pending};
 use crate::map::Mapper;
 use crate::message::Message;
+use crate::stream::{
+    Clock, InFlight, ReadableStream, Sending, StreamArgs, StreamCall, WritableStream, Writer, pipe,
+};
 use crate::stub::{Args, Promise, Ref, Stub};
 use crate::value::{Error, ErrorKind, Value};
 use crate::wire::{Capture, Expr, ImportRef, PathKey, Remap, WireRef};
@@ -35,6 +38,7 @@ pub struct Session {
     outgoing: VecDeque<String>,
     waker: Option<Waker>,
     aborted: bool,
+    clock: Arc<dyn Clock>,
 }
 
 #[derive(Default)]
@@ -64,6 +68,8 @@ struct ImportEntry {
     pulling: bool,
     pull_waiters: Vec<PullWaiter>,
     on_broken: Vec<oneshot::Sender<Box<Error>>>,
+    /// For the result of a `stream` message, the write it acknowledges.
+    in_flight: Option<InFlight>,
 }
 
 impl ImportEntry {
@@ -75,6 +81,7 @@ impl ImportEntry {
             pulling,
             pull_waiters: Vec::new(),
             on_broken: Vec::new(),
+            in_flight: None,
         }
     }
 }
@@ -83,6 +90,24 @@ struct ExportEntry {
     hook: Hook,
     refcount: u64,
     pulling: bool,
+    /// Released once resolved, as the result of a `stream` message is.
+    auto_release: bool,
+    /// For a pipe the peer created, the readable end, until the peer refers
+    /// to it.
+    pipe_readable: Option<ReadableStream>,
+}
+
+impl ExportEntry {
+    /// An entry for `hook` with one reference, as when first exported.
+    fn new(hook: Hook) -> ExportEntry {
+        ExportEntry {
+            hook,
+            refcount: 1,
+            pulling: false,
+            auto_release: false,
+            pipe_readable: None,
+        }
+    }
 }
 
 /// Someone waiting for an import's resolution.
@@ -129,6 +154,10 @@ enum Command {
     OnBroken {
         handle: u64,
         sender: oneshot::Sender<Box<Error>>,
+    },
+    Stream {
+        target: u64,
+        call: StreamCall,
     },
     Drop(u64),
     /// Runs a local result to completion.
@@ -188,6 +217,36 @@ impl ImportToken {
         Hook::Import(result)
     }
 
+    /// Calls `method` on the writable stream this import refers to.
+    pub(crate) fn stream(
+        &self,
+        method: &'static str,
+        args: StreamArgs,
+        writer: Arc<Writer>,
+    ) -> Sending {
+        let (sent, sent_rx) = oneshot::channel();
+        let (result, result_rx) = oneshot::channel();
+        self.link.send(Command::Stream {
+            target: self.handle,
+            call: StreamCall {
+                method,
+                args,
+                writer,
+                sent,
+                result,
+            },
+        });
+        let link = self.link.clone();
+        let sent = async move { sent_rx.await.map_err(|_| link.broken()) }.boxed();
+        let link = self.link.clone();
+        let result = async move {
+            let result = result_rx.await.unwrap_or_else(|_| Err(link.broken()));
+            result.map(Arc::unwrap_or_clone)
+        }
+        .boxed();
+        (sent, result)
+    }
+
     pub(crate) fn pull(&self) -> BoxFuture<'static, Result<Arc<Value>>> {
         self.request_pull(false)
     }
@@ -233,6 +292,13 @@ impl Session {
     /// and a stub on the peer's main object. The session ends when it is
     /// dropped.
     pub fn new(main: Option<Stub>) -> (Session, Stub) {
+        let start = std::time::Instant::now();
+        Session::with_clock(main, move || start.elapsed())
+    }
+
+    /// Starts a session, as [`Session::new`] does, whose flow control on
+    /// streams measures round trips with `clock`.
+    pub fn with_clock(main: Option<Stub>, clock: impl Clock) -> (Session, Stub) {
         let (commands_tx, commands) = mpsc::unbounded();
         let link = Arc::new(SessionLink {
             commands: commands_tx,
@@ -253,19 +319,16 @@ impl Session {
             outgoing: VecDeque::new(),
             waker: None,
             aborted: false,
+            clock: Arc::new(clock),
         };
         let main_hook = match main {
             Some(stub) => stub.hook,
             None => Hook::error(Error::msg("This connection has no main object.")),
         };
-        session.tables.exports.insert(
-            0,
-            ExportEntry {
-                hook: main_hook,
-                refcount: 1,
-                pulling: false,
-            },
-        );
+        session
+            .tables
+            .exports
+            .insert(0, ExportEntry::new(main_hook));
         session.tables.imports.insert(0, ImportEntry::new(false));
         let token = session.link.new_token();
         session.attach(token.handle, 0);
@@ -404,14 +467,7 @@ impl Session {
                 self.tables.next_peer_push += 1;
                 let hook = Hook::from_value(value);
                 self.track(&hook);
-                self.tables.exports.insert(
-                    id,
-                    ExportEntry {
-                        hook,
-                        refcount: 1,
-                        pulling: false,
-                    },
-                );
+                self.tables.exports.insert(id, ExportEntry::new(hook));
             }
             Message::Pull(id) => self.ensure_resolving(id)?,
             Message::Resolve(id, expr) => {
@@ -426,6 +482,31 @@ impl Session {
             Message::Abort(expr) => {
                 let value = self.evaluate(expr)?;
                 self.end(Box::new(Error::from_rejection(value)), false);
+            }
+            Message::Stream(expr) => {
+                let value = self.evaluate(expr)?;
+                let id = self.tables.next_peer_push;
+                self.tables.next_peer_push += 1;
+                self.tables.exports.insert(
+                    id,
+                    ExportEntry {
+                        auto_release: true,
+                        ..ExportEntry::new(Hook::from_value(value))
+                    },
+                );
+                self.ensure_resolving(id)?;
+            }
+            Message::Pipe => {
+                let (writable, readable) = pipe();
+                let id = self.tables.next_peer_push;
+                self.tables.next_peer_push += 1;
+                self.tables.exports.insert(
+                    id,
+                    ExportEntry {
+                        pipe_readable: Some(readable),
+                        ..ExportEntry::new(writable.hook)
+                    },
+                );
             }
         }
         Ok(())
@@ -456,6 +537,9 @@ impl Session {
             }
             for sender in entry.on_broken {
                 let _ = sender.send(reason.clone());
+            }
+            if let Some(in_flight) = entry.in_flight {
+                in_flight.finish(Err(reason.clone()), 0.0);
             }
         }
         // Dropping these releases local objects and cancels calls in progress.
@@ -597,6 +681,7 @@ impl Session {
                     entry.on_broken.push(sender);
                 }
             },
+            Command::Stream { target, call } => self.stream(target, call),
             Command::Track(pending) => self.track(&Hook::Pending(pending)),
             Command::Drop(handle) => self.release_handle(handle),
         }
@@ -622,6 +707,60 @@ impl Session {
         );
     }
 
+    fn stream(&mut self, target: u64, call: StreamCall) {
+        let StreamCall {
+            method,
+            args,
+            writer,
+            sent,
+            result,
+        } = call;
+        let path = vec![PathKey::Name(method.into())];
+        match self.lookup(target) {
+            None => writer.fail(self.link.broken()),
+            Some(Handle::Hook(hook)) => {
+                let hook = hook.call(path, Args::Values(args()));
+                let _ = sent.send(());
+                self.tasks.push(
+                    async move {
+                        let value = hook.pull().await;
+                        drop(hook);
+                        if let Err(e) = &value {
+                            writer.fail(e.clone());
+                        }
+                        let _ = result.send(value);
+                        Task::Done
+                    }
+                    .boxed(),
+                );
+            }
+            Some(Handle::Import(id)) => {
+                let message = self.op_message("stream", id, path, Op::Call(Args::Values(args())));
+                // UTF-8 bytes; JS counts UTF-16 code units, which differs only
+                // for non-ASCII text.
+                let in_flight = writer.sent(message.len(), self.now());
+                self.outgoing.push_back(message);
+                let import = self.tables.next_import;
+                self.tables.next_import += 1;
+                let mut entry = ImportEntry::new(true);
+                // The peer releases the result itself once it resolves.
+                entry.remote_refcount = 0;
+                entry.pull_waiters.push(PullWaiter {
+                    reply: result,
+                    release: false,
+                });
+                entry.in_flight = Some(in_flight);
+                self.tables.imports.insert(import, entry);
+                let _ = sent.send(());
+            }
+        }
+    }
+
+    /// The clock's time in milliseconds, as flow control measures it.
+    fn now(&self) -> f64 {
+        self.clock.now().as_secs_f64() * 1000.0
+    }
+
     fn release_import_handle(&mut self, id: i64) {
         let Some(entry) = self.tables.imports.get_mut(&id) else {
             return;
@@ -639,6 +778,7 @@ impl Session {
     }
 
     fn resolve_import(&mut self, id: i64, hook: Hook) {
+        let now = self.now();
         let Some(entry) = self.tables.imports.get_mut(&id) else {
             // Already released; dropping the resolution releases anything in it.
             return;
@@ -647,6 +787,14 @@ impl Session {
             return;
         }
         entry.resolution = Some(hook.clone());
+        let streamed = entry.in_flight.is_some();
+        if let Some(in_flight) = entry.in_flight.take() {
+            let result = match &hook {
+                Hook::Error(e) => Err(Box::new(Error::clone(e))),
+                _ => Ok(()),
+            };
+            in_flight.finish(result, now);
+        }
         let refcount = std::mem::take(&mut entry.remote_refcount);
         let waiters = std::mem::take(&mut entry.pull_waiters);
         let on_broken = std::mem::take(&mut entry.on_broken);
@@ -663,6 +811,10 @@ impl Session {
         }
         for _ in 0..released {
             self.release_import_handle(id);
+        }
+        if streamed {
+            // Nothing else refers to the result of a stream message.
+            self.tables.imports.remove(&id);
         }
     }
 
@@ -711,7 +863,8 @@ impl Session {
             return;
         };
         // Otherwise the peer released it and no longer wants the resolution.
-        if self.tables.exports.contains_key(&id) {
+        if let Some(entry) = self.tables.exports.get(&id) {
+            let auto_release = entry.auto_release;
             let (tag, value) = match result {
                 Ok(value) => match value.misplaced_promise() {
                     Some(message) => {
@@ -732,6 +885,9 @@ impl Session {
                 e.raw("]");
             });
             self.send(message);
+            if auto_release {
+                self.release_export(id, 1).expect("export just found");
+            }
         }
         let mut pulls = self.link.pulls.lock().unwrap();
         pulls.pending -= 1;
@@ -800,6 +956,24 @@ impl Session {
                 let hook = subject.map(path, mapper);
                 self.track(&hook);
                 Ref::Promise(Promise::from_hook(hook))
+            }
+            WireRef::Writable(id) => match self.evaluate_ref(WireRef::Export(id))? {
+                Ref::Stub(stub) => Ref::Writable(WritableStream::from_hook(stub.hook)),
+                _ => unreachable!("exports evaluate to stubs"),
+            },
+            WireRef::Readable(id) => {
+                let readable = self
+                    .tables
+                    .exports
+                    .get_mut(&id)
+                    .and_then(|entry| entry.pipe_readable.take())
+                    .ok_or_else(|| {
+                        Box::new(Error::new(
+                            "Error",
+                            format!("no pipe readable end on exports table: {id}"),
+                        ))
+                    })?;
+                Ref::Readable(readable)
             }
         })
     }
@@ -890,6 +1064,10 @@ impl Session {
         let (hook, promise) = match r {
             Ref::Stub(stub) => (stub.hook, false),
             Ref::Promise(p) => (p.into_hook(), true),
+            // JS always exports a writable stream it was given, even one it
+            // imported.
+            Ref::Writable(stream) => return WireRef::Writable(self.export_stub(stream.hook)),
+            Ref::Readable(stream) => return WireRef::Readable(self.send_through_pipe(stream)),
         };
         let hook = match self.own_import(&hook) {
             Ok(id) => {
@@ -911,6 +1089,24 @@ impl Session {
         } else {
             WireRef::Export(self.export_stub(hook))
         }
+    }
+
+    /// Creates a pipe on the peer and starts copying `source` into it.
+    /// Returns the pipe's import ID.
+    fn send_through_pipe(&mut self, source: ReadableStream) -> i64 {
+        self.send(r#"["pipe"]"#.to_owned());
+        let id = self.tables.next_import;
+        self.tables.next_import += 1;
+        self.tables.imports.insert(id, ImportEntry::new(false));
+        let destination = WritableStream::from_hook(self.new_import_handle(id));
+        self.tasks.push(
+            async move {
+                copy(source, destination).await;
+                Task::Done
+            }
+            .boxed(),
+        );
+        id
     }
 
     /// The import ID a hook names, if it is an unresolved import of this
@@ -952,16 +1148,32 @@ impl Session {
         let id = self.tables.next_export;
         self.tables.next_export -= 1;
         self.track(&hook);
-        self.tables.exports.insert(
-            id,
-            ExportEntry {
-                hook,
-                refcount: 1,
-                pulling: false,
-            },
-        );
+        self.tables.exports.insert(id, ExportEntry::new(hook));
         id
     }
+}
+
+/// Copies `source` into `destination`, then closes it, or aborts it if
+/// `source` fails. Stops reading, which cancels `source`, if a write fails.
+async fn copy(mut source: ReadableStream, destination: WritableStream) {
+    let mut failed = std::pin::pin!(destination.failed());
+    loop {
+        let chunk = match futures::future::select(failed.as_mut(), source.next()).await {
+            Either::Left(((), _)) => return,
+            Either::Right((chunk, _)) => chunk,
+        };
+        let Some(chunk) = chunk else { break };
+        match chunk {
+            Ok(chunk) => {
+                if destination.write(chunk).await.is_err() {
+                    return;
+                }
+            }
+            Err(e) => return destination.abort(*e).await,
+        }
+    }
+    // As in JS, nobody is left to report a failed close to.
+    let _ = destination.close().await;
 }
 
 impl Stream for Session {
@@ -987,6 +1199,12 @@ impl Stream for Session {
             }
             if self.aborted {
                 return Poll::Ready(None);
+            }
+            // Tasks polled above may have issued commands, such as a stream
+            // write whose sender is waiting for it to be sent.
+            if let Poll::Ready(Some(command)) = self.commands.poll_next_unpin(cx) {
+                self.process(command);
+                continue;
             }
             self.waker = Some(cx.waker().clone());
             return Poll::Pending;

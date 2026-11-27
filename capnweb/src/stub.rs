@@ -10,6 +10,7 @@ use crate::Result;
 use crate::encode::{Encoded, Encoder};
 use crate::hook::{Hook, Op, resolve_promises};
 use crate::record;
+use crate::stream::{ReadableStream, WritableStream};
 use crate::value::{Error, Value};
 use crate::wire::PathKey;
 
@@ -147,6 +148,8 @@ tuple_args!(A B C D E F G H);
 pub enum Ref {
     Stub(Stub),
     Promise(Promise),
+    Writable(WritableStream),
+    Readable(ReadableStream),
 }
 
 /// A reference to an object, local or remote.
@@ -401,5 +404,17 @@ impl From<Stub> for Value {
 impl From<Promise> for Value {
     fn from(promise: Promise) -> Value {
         Value::Ref(Ref::Promise(promise))
+    }
+}
+
+impl From<WritableStream> for Value {
+    fn from(stream: WritableStream) -> Value {
+        Value::Ref(Ref::Writable(stream))
+    }
+}
+
+impl From<ReadableStream> for Value {
+    fn from(stream: ReadableStream) -> Value {
+        Value::Ref(Ref::Readable(stream))
     }
 }

@@ -38,6 +38,7 @@ use serde::ser::{self, Serialize, Serializer};
 
 use crate::encode::Encoder;
 use crate::js::{self, BigInt, Bytes, BytesKind, RegExp};
+use crate::stream::{ReadableStream, WritableStream};
 use crate::stub::{Promise, Ref, Stub};
 use crate::value::{Error, Value};
 
@@ -218,6 +219,8 @@ fn type_name(value: &Value) -> &'static str {
         Value::Map(_) => "Map",
         Value::Ref(Ref::Stub(_)) => "stub",
         Value::Ref(Ref::Promise(_)) => "promise",
+        Value::Ref(Ref::Writable(_)) => "WritableStream",
+        Value::Ref(Ref::Readable(_)) => "ReadableStream",
     }
 }
 
@@ -311,6 +314,8 @@ macro_rules! ref_serde {
 
 ref_serde!(Stub, Stub, "a stub");
 ref_serde!(Promise, Promise, "a promise");
+ref_serde!(WritableStream, Writable, "a WritableStream");
+ref_serde!(ReadableStream, Readable, "a ReadableStream");
 
 macro_rules! whole_serde {
     ($ty:ty, $variant:ident, $expected:literal, $wrap:expr, $unwrap:expr) => {

@@ -179,6 +179,14 @@ impl Recorder {
 
     fn devalue(&self, value: Value) -> Expr {
         value.into_expr(&mut |r| {
+            if matches!(r, Ref::Readable(_)) {
+                // A stream cannot be captured: its pipe would have to be
+                // created when the mapper runs, once per input.
+                self.fail(Box::new(Error::new(
+                    "Error",
+                    "Cannot send ReadableStream inside a mapper function.",
+                )));
+            }
             let promise = matches!(r, Ref::Promise(_));
             let r = ImportRef {
                 id: self.capture(&r.hook()),

@@ -28,7 +28,6 @@ enum Refs<'a> {
     /// Exports them now.
     Export(&'a mut dyn FnMut(Ref) -> WireRef),
     /// Rejects them; the value must not contain any.
-    #[cfg(test)]
     Forbidden,
 }
 
@@ -63,6 +62,8 @@ impl Encoded {
             let placeholder = match r {
                 Ref::Stub(_) => WireRef::Export(index),
                 Ref::Promise(_) => WireRef::Promise(index),
+                Ref::Writable(_) => WireRef::Writable(index),
+                Ref::Readable(_) => WireRef::Readable(index),
             };
             refs.push(Some(r));
             placeholder
@@ -76,7 +77,10 @@ impl Encoded {
             unreachable!("arguments are written as a list")
         };
         let mut take = |r: WireRef| match r {
-            WireRef::Export(i) | WireRef::Promise(i) => Ok(refs[i as usize]
+            WireRef::Export(i)
+            | WireRef::Promise(i)
+            | WireRef::Writable(i)
+            | WireRef::Readable(i) => Ok(refs[i as usize]
                 .take()
                 .expect("each placeholder appears once")),
             _ => unreachable!("placeholders are written for references only"),
@@ -109,7 +113,6 @@ impl<'a> Encoder<'a> {
 
     /// An encoder for values that contain no references. It panics on
     /// meeting one.
-    #[cfg(test)]
     pub(crate) fn plain() -> Encoder<'static> {
         Encoder {
             out: Vec::new(),
@@ -264,6 +267,8 @@ impl<'a> Encoder<'a> {
         match r {
             WireRef::Export(id) => self.id_ref("export", *id),
             WireRef::Promise(id) => self.id_ref("promise", *id),
+            WireRef::Writable(id) => self.id_ref("writable", *id),
+            WireRef::Readable(id) => self.id_ref("readable", *id),
             WireRef::Import(import) => self.import("import", import),
             WireRef::Pipeline(import) => self.import("pipeline", import),
             WireRef::Remap(remap) => {
@@ -342,7 +347,6 @@ impl<'a> Encoder<'a> {
                 let r = f(r);
                 self.wire_ref(&r);
             }
-            #[cfg(test)]
             Refs::Forbidden => panic!("the value contains a reference"),
         }
     }

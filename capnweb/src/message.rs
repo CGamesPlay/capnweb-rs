@@ -17,6 +17,10 @@ pub(crate) enum Message {
     Reject(i64, Expr),
     /// Release an import that was introduced `refcount` times.
     Release { id: i64, refcount: u64 },
+    /// Like `Push`, but implicitly pulled and released; not pipelinable.
+    Stream(Expr),
+    /// Create a pipe as the sender's next import.
+    Pipe,
     /// Terminate the session with an error.
     Abort(Expr),
 }
@@ -45,8 +49,10 @@ impl Message {
         };
         let message = match (tag.as_str(), id, refcount) {
             ("pull", Some(id), _) => Message::Pull(id),
+            ("pipe", _, _) => Message::Pipe,
             ("release", Some(id), Some(refcount)) => Message::Release { id, refcount },
             ("push", _, _) => Message::Push(operand(1)?),
+            ("stream", _, _) => Message::Stream(operand(1)?),
             ("abort", _, _) if len == 1 => Message::Abort(Expr::Undefined),
             ("abort", _, _) => Message::Abort(operand(1)?),
             ("resolve", Some(id), _) => Message::Resolve(id, operand(2)?),
@@ -89,6 +95,8 @@ mod tests {
             r#"["resolve",-1,[["a",["export",-2]]]]"#,
             r#"["reject",-1,["error","TypeError","bad"]]"#,
             r#"["release",3,2]"#,
+            r#"["stream",["pipeline",4,["write"],["chunk"]]]"#,
+            r#"["pipe"]"#,
             r#"["abort",["error","Error","gone"]]"#,
         ] {
             text.parse::<Message>()

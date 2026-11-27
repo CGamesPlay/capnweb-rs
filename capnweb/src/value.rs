@@ -5,8 +5,11 @@ use indexmap::IndexMap;
 use crate::js::{self, BigInt, Bytes, RegExp};
 use crate::stub::Ref;
 
-/// A value that can be passed over Cap'n Web: the JS values the protocol
-/// supports, plus references to stubs and promises.
+/// Any value that can be sent over Cap'n Web.
+///
+/// This covers the JS types the protocol supports, plus references to
+/// stubs, promises and streams. [`to_value`](crate::to_value) and
+/// [`from_value`](crate::from_value) convert between it and Rust types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Undefined,
@@ -27,7 +30,7 @@ pub enum Value {
     Error(Box<Error>),
     Set(js::Set<Value>),
     Map(js::Map<Value, Value>),
-    /// A reference to a stub or promise.
+    /// A reference to a stub, promise, or stream.
     Ref(Ref),
 }
 
@@ -193,6 +196,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// An `Error` with the io error's message. An io error that wraps an
+/// `Error`, as [`ByteReader`](crate::io::ByteReader) makes, gives that `Error`
+/// back.
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        let message = error.to_string();
+        match error.into_inner().map(|e| e.downcast::<Error>()) {
+            Some(Ok(error)) => *error,
+            _ => Error::msg(message),
+        }
+    }
+}
+
+/// Lets `?` turn an io error into the boxed error of [`Result`](crate::Result).
+impl From<std::io::Error> for Box<Error> {
+    fn from(error: std::io::Error) -> Self {
+        Box::new(error.into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +239,23 @@ mod tests {
             .props
             .insert("code".into(), Value::String("ECONNRESET".into()));
         assert_eq!(foreign.kind(), None);
+    }
+
+    #[test]
+    fn io_errors_convert_with_their_message() {
+        fn open() -> crate::Result<std::fs::File> {
+            Ok(std::fs::File::open("/nonexistent/capnweb")?)
+        }
+        let error = open().unwrap_err();
+        let expected = std::fs::File::open("/nonexistent/capnweb").unwrap_err();
+        assert_eq!(error.name, "Error");
+        assert_eq!(error.message, expected.to_string());
+    }
+
+    #[test]
+    fn rpc_errors_inside_io_errors_are_unwrapped() {
+        let rpc = Error::type_error("bad chunk");
+        let error: Box<Error> = std::io::Error::other(rpc.clone()).into();
+        assert_eq!(*error, rpc);
     }
 }

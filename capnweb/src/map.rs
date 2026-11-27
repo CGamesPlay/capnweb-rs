@@ -163,6 +163,9 @@ fn validate_ref(r: &WireRef, defined: usize, captures: usize) -> Result<()> {
             Mapper::validate(&remap.instructions, remap.captures.len())
         }
         WireRef::Export(_) | WireRef::Promise(_) => Err(cannot_export()),
+        r @ (WireRef::Writable(_) | WireRef::Readable(_)) => Err(Box::new(Error::type_error(
+            format!("unsupported expression: {}", Expr::Ref(r.clone()).to_text()),
+        ))),
     }
 }
 

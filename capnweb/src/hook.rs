@@ -545,6 +545,10 @@ impl Ref {
         match self {
             Ref::Stub(s) => s.hook.clone(),
             Ref::Promise(p) => p.hook().clone(),
+            Ref::Writable(w) => w.hook.clone(),
+            Ref::Readable(_) => Hook::error(Error::type_error(
+                "Cannot call methods on a ReadableStream stub",
+            )),
         }
     }
 }

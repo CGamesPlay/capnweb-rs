@@ -7,7 +7,7 @@ mod common;
 
 use std::future::IntoFuture;
 
-use cgamesplay_capnweb::{Error, Result, Session, Stub, Target, Value};
+use cgamesplay_capnweb::{Error, ReadableStream, Result, Session, Stub, Target, Value};
 use common::*;
 use futures::FutureExt;
 use indexmap::IndexMap;
@@ -400,5 +400,42 @@ fn a_panicking_mapper_stops_recording() {
         assert!(panicked.is_err());
         let result = stub.call("square", (3.0,)).await;
         assert_eq!(result.unwrap(), num(9.0));
+    });
+}
+
+// JS refuses in MapBuilder.createPipe.
+#[test]
+fn a_stream_inside_a_mapper_fails_the_map() {
+    run(|spawner| async move {
+        let harness = Harness::new(&spawner, Stub::new(TestTarget));
+        let stub = &harness.stub;
+        let stream = || ReadableStream::new(futures::stream::empty());
+
+        let result = stub
+            .call("returnNumber", (1.0,))
+            .map(|i| stub.call("makeCounter", (i, stream())));
+        assert_eq!(
+            result.await.unwrap_err().message,
+            "Cannot send ReadableStream inside a mapper function."
+        );
+
+        let fib = stub.call("generateFibonacci", (2.0,));
+        // The inner map's failure fails the outer one, even though the
+        // outer mapper drops the inner result.
+        let result = fib.map(|_| {
+            drop(
+                stub.call("returnNumber", (1.0,))
+                    .map(|_| Value::from(stream())),
+            );
+            num(0.0)
+        });
+        assert_eq!(
+            result.await.unwrap_err().message,
+            "Cannot send ReadableStream inside a mapper function."
+        );
+
+        // The session is still usable.
+        let result = stub.call("returnNumber", (3.0,)).await;
+        assert_eq!(result, Ok(num(3.0)));
     });
 }
