@@ -1,0 +1,19 @@
+[package]
+name = "cgamesplay-capnweb-bench"
+version = "0.0.0"
+description = "Throughput benchmarks against the JS capnweb implementation"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+cgamesplay-capnweb = { path = "../../capnweb" }
+cgamesplay-capnweb-axum = { path = "../../axum" }
+cgamesplay-capnweb-tungstenite = { path = "../../tungstenite" }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["net", "rt", "time"] }

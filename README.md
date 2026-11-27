@@ -2,11 +2,6 @@
 
 A Rust implementation of [Cap'n Web](https://github.com/cloudflare/capnweb), wire-compatible with the JavaScript library. This is an independent project, not affiliated with Cloudflare.
 
-## Layout
-
-- `capnweb/`: the `cgamesplay-capnweb` core crate. Runtime-agnostic; performs no IO.
-- `dev/interop/`: test-only harness that runs the JS implementation as a peer for compatibility tests.
-
 ## Differences from the JavaScript library
 
 The protocol does not specify resource limits. The JS library applies configurable defaults; this crate's limits are fixed:
@@ -26,7 +21,17 @@ Dropping the main stub does not end the session, unlike disposing it in JS. The 
 Requires Rust, node, and [argc](https://github.com/sigoden/argc).
 
 ```sh
-argc setup   # install the JS capnweb used by the interop tests
+argc setup   # install the JS capnweb used by the interop tests and benchmarks
 argc test    # run all tests
 argc check   # format, lint, build docs, and run all tests
+argc bench   # run the benchmarks; see `argc bench --help`
 ```
+
+The benchmarks emulate network latency and bandwidth limits with `tc netem` between two network namespaces, so they need Linux and passwordless sudo.
+
+## Layout
+
+- `capnweb/`: the `cgamesplay-capnweb` core crate. Runtime-agnostic; performs no IO.
+- `axum/`, `reqwest/`, `tungstenite/`: the transport crates.
+- `dev/interop/`: test-only harness that runs the JS implementation as a peer for compatibility tests.
+- `dev/bench/`: throughput benchmarks of every pairing of Rust and JS sender and receiver.

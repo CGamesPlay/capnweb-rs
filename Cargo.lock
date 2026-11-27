@@ -171,6 +171,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cgamesplay-capnweb-bench"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "cgamesplay-capnweb",
+ "cgamesplay-capnweb-axum",
+ "cgamesplay-capnweb-tungstenite",
+ "futures",
+ "tokio",
+]
+
+[[package]]
 name = "cgamesplay-capnweb-interop"
 version = "0.0.0"
 dependencies = [
