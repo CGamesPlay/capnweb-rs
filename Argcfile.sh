@@ -3,9 +3,15 @@
 
 set -eu
 
+# @cmd Install the JS dependencies used by the interop harness
+setup() {
+    (cd dev && npm ci)
+}
+
 # @cmd Run all tests
 test() {
     cargo test --workspace
+    node --test 'dev/interop/*.test.mjs'
 }
 
 # @cmd Format, lint, and test the whole repo

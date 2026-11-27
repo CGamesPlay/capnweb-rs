@@ -5,6 +5,7 @@ A Rust implementation of [Cap'n Web](https://github.com/cloudflare/capnweb), wir
 ## Layout
 
 - `capnweb/`: the `cgamesplay-capnweb` core crate. Runtime-agnostic; performs no IO.
+- `dev/interop/`: test-only harness that runs the JS implementation as a peer for compatibility tests.
 
 ## Differences from the JavaScript library
 
@@ -22,9 +23,10 @@ Dropping the main stub does not end the session, unlike disposing it in JS. The 
 
 ## Development
 
-Requires Rust and [argc](https://github.com/sigoden/argc).
+Requires Rust, node, and [argc](https://github.com/sigoden/argc).
 
 ```sh
+argc setup   # install the JS capnweb used by the interop tests
 argc test    # run all tests
 argc check   # format, lint, build docs, and run all tests
 ```

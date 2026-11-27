@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "axum",
     "capnweb",
+    "dev/interop",
     "reqwest",
     "tungstenite",
 ]

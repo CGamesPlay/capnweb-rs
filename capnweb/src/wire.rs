@@ -603,7 +603,7 @@ mod tests {
     // Unit tests for the expression codec's own logic: number formatting,
     // bigint parsing, byte-length checks, reference expressions, limits, and
     // rejection of bad input. Agreement with JS on ordinary values is checked
-    // against the real JS library by interop/tests/values.rs.
+    // against the real JS library by dev/interop/tests/values.rs.
     //
     // Cases marked "upstream" are ported from __tests__/index.test.ts in
     // https://github.com/cloudflare/capnweb at capnweb@0.13.1. Expected behavior
