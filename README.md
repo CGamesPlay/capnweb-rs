@@ -70,6 +70,18 @@ impl ApiServer for MyApi {
 let main: Stub = Api::new(MyApi).into();
 ```
 
+## Performance
+
+If you are concerned about performance, you should probably be using [Cap'n Proto](https://capnproto.org/) instead of Cap'n Web. That said, this crate is at least as fast as the JS library in benchmarking scenarios. Representative results, as the median of 3 runs on an 8-core AMD EPYC Genoa VM:
+
+| Workload | RTT | Rust to Rust | JS to JS | Speedup |
+|---|---|---|---|---|
+| Calls that return a capability | 1 ms | 36,347 caps/s | 11,217 caps/s | 3.2x |
+| Streaming capabilities | 100 ms | 37,946 caps/s | 11,415 caps/s | 3.3x |
+| Streaming 64-byte chunks | 1 ms | 57,156 chunks/s | 33,651 chunks/s | 1.7x |
+| Streaming 64 KiB chunks | 1 ms | 292 MB/s | 67.5 MB/s | 4.3x |
+| Streaming 64 KiB chunks | 100 ms | 29.8 MB/s | 29.6 MB/s | 1.0x |
+
 ## Differences from the JavaScript library
 
 The protocol does not specify resource limits. The JS library applies configurable defaults; this crate's limits are fixed:
