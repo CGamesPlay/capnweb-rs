@@ -11,11 +11,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-cgamesplay-capnweb = { path = "../../capnweb" }
+cgamesplay-capnweb = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 cgamesplay-capnweb-interop = { path = "../interop" }
-cgamesplay-capnweb-tungstenite = { path = "../../tungstenite" }
+cgamesplay-capnweb-tungstenite = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }

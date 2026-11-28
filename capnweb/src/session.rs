@@ -1127,13 +1127,13 @@ impl Session {
     /// The import ID a hook names, if it is an unresolved import of this
     /// session; otherwise the hook to export in its place.
     fn own_import(&self, hook: &Hook) -> Result<i64, Hook> {
-        if let Hook::Import(token) = hook {
-            if Arc::ptr_eq(&token.link, &self.link) {
-                match self.lookup(token.handle) {
-                    Some(Handle::Import(id)) => return Ok(id),
-                    Some(Handle::Hook(resolved)) => return Err(resolved),
-                    None => {}
-                }
+        if let Hook::Import(token) = hook
+            && Arc::ptr_eq(&token.link, &self.link)
+        {
+            match self.lookup(token.handle) {
+                Some(Handle::Import(id)) => return Ok(id),
+                Some(Handle::Hook(resolved)) => return Err(resolved),
+                None => {}
             }
         }
         Err(hook.clone())

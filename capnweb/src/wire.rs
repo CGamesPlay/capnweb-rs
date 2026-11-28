@@ -558,14 +558,14 @@ fn decode_bytes(b64: &Json, kind: Option<&Json>) -> Result<Option<Expr>, DecodeE
         ),
         Some(_) => return Err(DecodeError::new("bytes type must be a string")),
     };
-    if let Some(kind) = kind {
-        if data.len() % kind.element_size() != 0 {
-            return Err(DecodeError::new(format!(
-                "invalid byte length {} for {}",
-                data.len(),
-                kind.name()
-            )));
-        }
+    if let Some(kind) = kind
+        && data.len() % kind.element_size() != 0
+    {
+        return Err(DecodeError::new(format!(
+            "invalid byte length {} for {}",
+            data.len(),
+            kind.name()
+        )));
     }
     Ok(Some(Expr::Bytes(Bytes { data, kind })))
 }

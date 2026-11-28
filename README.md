@@ -105,10 +105,22 @@ argc setup   # install the JS capnweb used by the interop tests and benchmarks
 argc test    # run all tests
 argc codegen # regenerate the bindings in codegen-fixture
 argc check   # format, lint, build docs, and run all tests
+argc ci      # the same checks, without formatting; CI runs this
 argc bench   # run the benchmarks; see `argc bench --help`
 ```
 
 The benchmarks emulate network latency and bandwidth limits with `tc netem` between two network namespaces, so they need Linux and passwordless sudo.
+
+## Releasing
+
+The four crates and the codegen package share one version. To release, start from an empty working copy with `main` pushed, and run:
+
+```sh
+argc release --dry-run 0.2.0  # show the version bump, then undo it
+argc release 0.2.0
+```
+
+`argc release` bumps every version, runs `argc check`, commits "Release v0.2.0" on `main`, tags it `v0.2.0`, and pushes both. The tag starts the release workflow, which reruns CI and then publishes the crates in dependency order, followed by the npm package. It skips any version already published, so a failed release can be rerun from the Actions tab.
 
 ## Layout
 

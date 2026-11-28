@@ -1,16 +1,20 @@
 [package]
 name = "cgamesplay-capnweb-reqwest"
-version = "0.1.0"
+version.workspace = true
 description = "Cap'n Web RPC HTTP batch client, using reqwest"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+keywords = ["capnweb", "rpc", "capability", "reqwest"]
+categories = ["network-programming", "web-programming"]
 
 [features]
 rustls = ["reqwest/rustls"]
 
 [dependencies]
-cgamesplay-capnweb = { path = "../capnweb" }
+cgamesplay-capnweb = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false }
 

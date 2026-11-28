@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
-cgamesplay-capnweb = { path = "../../capnweb" }
-cgamesplay-capnweb-axum = { path = "../../axum" }
-cgamesplay-capnweb-tungstenite = { path = "../../tungstenite" }
+cgamesplay-capnweb = { workspace = true }
+cgamesplay-capnweb-axum = { workspace = true }
+cgamesplay-capnweb-tungstenite = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["net", "rt", "time"] }

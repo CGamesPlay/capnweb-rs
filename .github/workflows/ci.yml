@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: sigoden/install-binary@v1
+        with:
+          repo: sigoden/argc
+      - uses: Swatinem/rust-cache@v2
+      - run: argc setup
+      - run: argc ci
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      # Only the published crates promise this version; dev crates may need newer Rust.
+      - run: >-
+          cargo check --all-features
+          -p cgamesplay-capnweb
+          -p cgamesplay-capnweb-axum
+          -p cgamesplay-capnweb-reqwest
+          -p cgamesplay-capnweb-tungstenite

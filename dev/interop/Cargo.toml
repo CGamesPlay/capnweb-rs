@@ -12,14 +12,14 @@ workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
-cgamesplay-capnweb = { path = "../../capnweb", features = ["tokio"] }
-cgamesplay-capnweb-axum = { path = "../../axum" }
+cgamesplay-capnweb = { workspace = true, features = ["tokio"] }
+cgamesplay-capnweb-axum = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["io-util", "net", "rt"] }
 
 [dev-dependencies]
-cgamesplay-capnweb-reqwest = { path = "../../reqwest" }
-cgamesplay-capnweb-tungstenite = { path = "../../tungstenite" }
+cgamesplay-capnweb-reqwest = { workspace = true }
+cgamesplay-capnweb-tungstenite = { workspace = true }
 reqwest = { version = "0.13.5", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 indexmap = "2.14.2"

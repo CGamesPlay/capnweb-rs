@@ -32,15 +32,76 @@ codegen-smoke() (
     "$dir/node_modules/.bin/capnweb-codegen-rs" --check dev/codegen-fixture/codegen.json
 )
 
-# @cmd Format, lint, and test the whole repo
-check() {
-    cargo fmt --all
+# @cmd Lint and test the whole repo without modifying it
+ci() {
+    cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps
     (cd codegen && npx tsc -p .)
     test
     codegen-smoke
 }
+
+# @cmd Format, lint, and test the whole repo
+check() {
+    cargo fmt --all
+    ci
+}
+
+# @cmd Bump every published package to a version, commit, tag, and push
+# @meta require-tools jj,npm,cargo
+# @flag --dry-run Show the version bump, then undo it
+# @arg version! The new version, e.g. 0.2.0; prereleases are not supported
+release() (
+    new=$argc_version
+    if ! [[ $new =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "not a MAJOR.MINOR.PATCH version: $new" >&2
+        exit 1
+    fi
+    old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+    if [[ $new == "$old" || $(printf '%s\n' "$old" "$new" | sort -V | tail -1) != "$new" ]]; then
+        echo "$new is not greater than the current version $old" >&2
+        exit 1
+    fi
+    if [[ $(jj log -r @ --no-graph -T 'empty && description == ""') != true ]]; then
+        echo "the working copy has changes or a description; commit or abandon them first" >&2
+        exit 1
+    fi
+    jj git fetch
+    if [[ $(jj log -r 'main' --no-graph -T commit_id) != "$(jj log -r 'main@origin' --no-graph -T commit_id)" ]]; then
+        echo "main and main@origin differ" >&2
+        exit 1
+    fi
+
+    start_op=$(jj op log -n1 --no-graph -T 'id')
+    # Until the push, any exit (including --dry-run) undoes the release.
+    # shellcheck disable=SC2064
+    trap "jj op restore '$start_op'" EXIT
+    jj new main
+    sed -i \
+        -e "s/^version = \"$old\"$/version = \"$new\"/" \
+        -e "s/^\(cgamesplay-capnweb[a-z-]* = { path = \"[a-z]*\", version = \)\"$old\"/\1\"$new\"/" \
+        Cargo.toml
+    (cd codegen && npm version --no-git-tag-version "$new" >/dev/null)
+    cargo update --workspace --quiet
+    # workspace.package.version plus one workspace.dependencies entry per published crate
+    if [[ $(grep -c "version = \"$new\"" Cargo.toml) != 5 ]]; then
+        echo "Cargo.toml did not get the new version everywhere" >&2
+        exit 1
+    fi
+
+    if [[ -n ${argc_dry_run:-} ]]; then
+        jj diff --git
+        exit 0
+    fi
+
+    check
+    jj describe -m "Release v$new"
+    jj bookmark set main -r @
+    jj tag set "v$new" -r @
+    jj git push --bookmark main --tag "v$new"
+    trap - EXIT
+)
 
 # @cmd Benchmark against the JS implementation under emulated network conditions
 # @meta require-tools node,sudo,tc
