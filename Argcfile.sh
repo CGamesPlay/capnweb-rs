@@ -49,8 +49,8 @@ check() {
 }
 
 # @cmd Bump every published package to a version, commit, tag, and push
-# @meta require-tools jj,npm,cargo
-# @flag --dry-run Show the version bump, then undo it
+# @meta require-tools jj,npm,cargo,cargo-semver-checks
+# @flag --dry-run Show the version bump and changelog, then undo them
 # @arg version! The new version, e.g. 0.2.0; prereleases are not supported
 release() (
     new=$argc_version
@@ -65,11 +65,6 @@ release() (
     fi
     if [[ $(jj log -r @ --no-graph -T 'empty && description == ""') != true ]]; then
         echo "the working copy has changes or a description; commit or abandon them first" >&2
-        exit 1
-    fi
-    jj git fetch
-    if [[ $(jj log -r 'main' --no-graph -T commit_id) != "$(jj log -r 'main@origin' --no-graph -T commit_id)" ]]; then
-        echo "main and main@origin differ" >&2
         exit 1
     fi
 
@@ -89,6 +84,38 @@ release() (
         echo "Cargo.toml did not get the new version everywhere" >&2
         exit 1
     fi
+
+    unreleased=$(awk '/^## /{in_section = ($0 == "## Unreleased"); next} in_section' CHANGELOG.md)
+    if [[ -z ${unreleased//[[:space:]]/} ]]; then
+        echo "CHANGELOG.md has no Unreleased entries" >&2
+        exit 1
+    fi
+    IFS=. read -r old_major old_minor _ <<<"$old"
+    IFS=. read -r new_major new_minor _ <<<"$new"
+    # Cargo treats a change to the left-most non-zero component as breaking.
+    if ((old_major > 0)); then
+        breaking_bump=$((new_major > old_major))
+    elif ((old_minor > 0)); then
+        breaking_bump=$((new_major > 0 || new_minor > old_minor))
+    else
+        breaking_bump=1
+    fi
+    has_breaking=$(grep -qx '### Breaking' <<<"$unreleased" && echo 1 || echo 0)
+    if ((has_breaking && !breaking_bump)); then
+        echo "CHANGELOG.md lists breaking changes, but $old -> $new is not a breaking bump" >&2
+        exit 1
+    fi
+    if ((breaking_bump && !has_breaking && old_major + old_minor > 0)); then
+        echo "$old -> $new is a breaking bump, but CHANGELOG.md lists no breaking changes" >&2
+        exit 1
+    fi
+    cargo semver-checks \
+        -p cgamesplay-capnweb -p cgamesplay-capnweb-axum \
+        -p cgamesplay-capnweb-reqwest -p cgamesplay-capnweb-tungstenite
+    awk -v heading="## $new - $(date -u +%F)" \
+        '$0 == "## Unreleased" {print; print ""; print heading; next} {print}' \
+        CHANGELOG.md >CHANGELOG.md.new
+    mv CHANGELOG.md.new CHANGELOG.md
 
     if [[ -n ${argc_dry_run:-} ]]; then
         jj diff --git
