@@ -1,9 +1,7 @@
-//! Writing targets and calling them: `async fn` targets, shared targets, and
+//! Writing targets and calling them: `async fn` targets, release, and
 //! argument tuples.
 
 mod common;
-
-use std::sync::Arc;
 
 use cgamesplay_capnweb::{Error, Result, Stub, Target, Value};
 use common::*;
@@ -48,23 +46,33 @@ fn async_fn_target_receives_tuple_arguments() {
     });
 }
 
+/// `wait` returns only once the Waiter is released.
+struct Waiter(DropCount);
+
+impl Target for Waiter {
+    async fn call(&self, method: &str, _args: Vec<Value>) -> Result<Value> {
+        match method {
+            "wait" => futures::future::pending().await,
+            _ => Err(Error::no_such_method(method).into()),
+        }
+    }
+
+    fn released(&self) {
+        self.0.record();
+    }
+}
+
+// Upstream disposes an RpcTarget once its stubs are disposed, even with calls
+// on it still running.
 #[test]
-fn shared_target_exported_twice() {
+fn released_while_a_call_is_in_flight() {
     run(|_| async move {
-        let drops = DropCount::default();
-        let counter = Arc::new(Counter::counted(0.0, drops.clone()));
-        let first = Stub::new(Arc::clone(&counter));
-        let second = Stub::new(counter);
-
-        first.call("increment", (1.0,)).await.unwrap();
-        let total = second.call("increment", (1.0,)).await.unwrap();
-        assert_eq!(total, num(2.0));
-
-        drop(first);
-        assert_eq!(second.call("increment", ()).await, Ok(num(3.0)));
-        assert_eq!(drops.get(), 0);
-        drop(second);
-        assert_eq!(drops.get(), 1);
+        let releases = DropCount::default();
+        let waiter = Stub::new(Waiter(releases.clone()));
+        let mut waiting = waiter.call("wait", ()).into_future();
+        assert!(futures::poll!(&mut waiting).is_pending());
+        drop(waiter);
+        assert_eq!(releases.get(), 1);
     });
 }
 

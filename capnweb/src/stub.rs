@@ -1,6 +1,5 @@
 use std::fmt;
 use std::future::{Future, IntoFuture};
-use std::sync::Arc;
 
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -18,7 +17,8 @@ use crate::wire::PathKey;
 ///
 /// Implementations usually write the methods as `async fn`.
 ///
-/// The object is dropped once no stub, local or remote, refers to it.
+/// The object is dropped once no stub, local or remote, refers to it and no
+/// call on it is running.
 pub trait Target: Send + Sync + 'static {
     /// Calls the method `method`. Unknown methods should reject with
     /// [`Error::no_such_method`].
@@ -35,21 +35,10 @@ pub trait Target: Send + Sync + 'static {
         let _ = args;
         async { Err(Error::type_error("RPC target is not a function.").into()) }
     }
-}
 
-/// Shares one object between several stubs.
-impl<T: Target> Target for Arc<T> {
-    fn call(&self, method: &str, args: Vec<Value>) -> impl Future<Output = Result<Value>> + Send {
-        (**self).call(method, args)
-    }
-
-    fn get(&self, property: &str) -> impl Future<Output = Result<Value>> + Send {
-        (**self).get(property)
-    }
-
-    fn apply(&self, args: Vec<Value>) -> impl Future<Output = Result<Value>> + Send {
-        (**self).apply(args)
-    }
+    /// Called once no stub, local or remote, refers to the object, even if
+    /// calls on it are still running. The default does nothing.
+    fn released(&self) {}
 }
 
 /// [`Target`] with its futures boxed, so that targets can be stored as trait
@@ -58,6 +47,7 @@ pub(crate) trait DynTarget: Send + Sync + 'static {
     fn call<'a>(&'a self, method: &'a str, args: Vec<Value>) -> BoxFuture<'a, Result<Value>>;
     fn get<'a>(&'a self, property: &'a str) -> BoxFuture<'a, Result<Value>>;
     fn apply(&self, args: Vec<Value>) -> BoxFuture<'_, Result<Value>>;
+    fn released(&self);
 }
 
 impl<T: Target> DynTarget for T {
@@ -71,6 +61,10 @@ impl<T: Target> DynTarget for T {
 
     fn apply(&self, args: Vec<Value>) -> BoxFuture<'_, Result<Value>> {
         Target::apply(self, args).boxed()
+    }
+
+    fn released(&self) {
+        Target::released(self)
     }
 }
 
@@ -164,7 +158,7 @@ pub struct Stub {
 impl Stub {
     /// Wraps a local object.
     pub fn new(target: impl Target) -> Stub {
-        Stub::from_hook(Hook::Target(Arc::new(target)))
+        Stub::from_hook(Hook::target(target))
     }
 
     /// Wraps a function, which peers call as `stub(args)`.

@@ -379,7 +379,7 @@ pub fn pipe() -> (WritableStream, ReadableStream) {
     let writer = PipeWriter(shared.clone());
     let reader = PipeReader(shared);
     (
-        WritableStream::from_hook(Hook::Target(Arc::new(writer))),
+        WritableStream::from_hook(Hook::target(writer)),
         ReadableStream::new(reader),
     )
 }

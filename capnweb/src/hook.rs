@@ -42,7 +42,7 @@ pub(crate) type Waiter = Box<dyn FnOnce(&Hook) + Send>;
 #[derive(Clone)]
 pub(crate) enum Hook {
     /// A local application object.
-    Target(Arc<dyn DynTarget>),
+    Target(Arc<TargetHandle>),
     /// An entry on some session's import table.
     Import(Arc<ImportToken>),
     /// A resolved local value.
@@ -56,7 +56,21 @@ pub(crate) enum Hook {
     Variable(Arc<Recorder>, i64),
 }
 
+/// The reference that stubs on a local object share. Calls on the object
+/// hold the object itself, so its release doesn't wait for them.
+pub(crate) struct TargetHandle(Arc<dyn DynTarget>);
+
+impl Drop for TargetHandle {
+    fn drop(&mut self) {
+        self.0.released();
+    }
+}
+
 impl Hook {
+    pub(crate) fn target(target: impl DynTarget) -> Hook {
+        Hook::Target(Arc::new(TargetHandle(Arc::new(target))))
+    }
+
     pub(crate) fn error(error: impl Into<Box<Error>>) -> Hook {
         Hook::Error(Arc::from(error.into()))
     }
@@ -64,7 +78,7 @@ impl Hook {
     /// A stable identity for this object, shared by all clones.
     pub(crate) fn identity(&self) -> usize {
         match self {
-            Hook::Target(t) => Arc::as_ptr(t) as *const () as usize,
+            Hook::Target(t) => Arc::as_ptr(t) as usize,
             Hook::Import(t) => Arc::as_ptr(t) as usize,
             Hook::Payload(p) => Arc::as_ptr(p) as usize,
             Hook::Pending(p) => Arc::as_ptr(p) as usize,
@@ -84,7 +98,7 @@ impl Hook {
     /// Calls the function at `path`, which is empty to call this object itself.
     pub(crate) fn call(&self, path: Vec<PathKey>, args: Args) -> Hook {
         match self {
-            Hook::Target(target) => call_target(target.clone(), path, args),
+            Hook::Target(handle) => call_target(handle.0.clone(), path, args),
             Hook::Import(token) => token.call(path, Op::Call(args)),
             Hook::Payload(value) => match follow(value, &path) {
                 Ok(Followed::Ref(hook, rest)) => hook.call(rest, args),
@@ -118,7 +132,7 @@ impl Hook {
     /// Reads the property at `path` as a promise.
     pub(crate) fn get(&self, path: Vec<PathKey>) -> Hook {
         match self {
-            Hook::Target(target) => get_target(target.clone(), path),
+            Hook::Target(handle) => get_target(handle.0.clone(), path),
             Hook::Import(token) => token.call(path, Op::Get),
             Hook::Payload(value) => match follow(value, &path) {
                 Ok(Followed::Ref(hook, rest)) => hook.get(rest),
@@ -234,12 +248,7 @@ fn placeholder_used() -> Box<Error> {
 fn call_target(target: Arc<dyn DynTarget>, mut path: Vec<PathKey>, args: Args) -> Hook {
     if path.len() > 1 {
         let first = path.remove(0);
-        return Pending::spawn(async move {
-            match target.get(&key_name(&first)).await {
-                Ok(value) => Hook::from_value(value).call(path, args),
-                Err(e) => Hook::error(e),
-            }
-        });
+        return get_target(target, vec![first]).call(path, args);
     }
     Pending::spawn(async move {
         let args = match args.into_values() {
