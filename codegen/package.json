@@ -1,6 +1,6 @@
 {
   "name": "@cgamesplay/capnweb-codegen-rs",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Generates typed Rust bindings for cgamesplay-capnweb from TypeScript interfaces",
   "license": "MIT",

@@ -9,6 +9,8 @@ release's section.
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-30
+
 ### Breaking
 
 - Generated code spells a TS member named `released` as `released_`, as it
