@@ -1,11 +1,13 @@
 //! A Cap'n Web RPC WebSocket client, using tokio-tungstenite.
 
 use std::fmt;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
 
 use cgamesplay_capnweb::{Error, ErrorKind, Session, Stub};
 use futures::future;
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, StreamExt};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -73,8 +75,7 @@ pub async fn connect(
                     Err(e) => Some(Err(fail_incoming(ConnectionError::WebSocket(e)))),
                 })
             });
-            let sink = (&mut outgoing)
-                .sink_map_err(|e| fail(ConnectionError::WebSocket(e)))
+            let sink = map_sink_err(&mut outgoing, |e| fail(ConnectionError::WebSocket(e)))
                 .with(|message: String| future::ok(Message::text(message)));
             let reason = session.run(incoming, sink).await;
             let frame = CloseFrame {
@@ -186,6 +187,49 @@ impl std::error::Error for ConnectionError {
     }
 }
 
+/// `sink`, with each error it returns passed through `f`.
+///
+/// Unlike [`SinkExt::sink_map_err`], whose function runs once, this maps
+/// every error, so a caller may keep using a sink after it fails.
+fn map_sink_err<S, F>(sink: S, f: F) -> MapSinkErr<S, F> {
+    MapSinkErr { sink, f }
+}
+
+struct MapSinkErr<S, F> {
+    sink: S,
+    f: F,
+}
+
+impl<S, F, E, T> Sink<T> for MapSinkErr<S, F>
+where
+    S: Sink<T> + Unpin,
+    F: FnMut(S::Error) -> E + Unpin,
+{
+    type Error = E;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), E>> {
+        let this = &mut *self;
+        Pin::new(&mut this.sink).poll_ready(cx).map_err(&mut this.f)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, item: T) -> Result<(), E> {
+        let this = &mut *self;
+        Pin::new(&mut this.sink)
+            .start_send(item)
+            .map_err(&mut this.f)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), E>> {
+        let this = &mut *self;
+        Pin::new(&mut this.sink).poll_flush(cx).map_err(&mut this.f)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), E>> {
+        let this = &mut *self;
+        Pin::new(&mut this.sink).poll_close(cx).map_err(&mut this.f)
+    }
+}
+
 /// `message`, cut to fit in a close frame, as JS does.
 fn close_reason(message: &str) -> &str {
     const MAX_BYTES: usize = 125 - 2;
@@ -198,7 +242,40 @@ fn close_reason(message: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::close_reason;
+    use futures::SinkExt;
+
+    use super::*;
+
+    /// A sink whose every operation fails, as a broken socket's does.
+    struct Broken;
+
+    impl Sink<()> for Broken {
+        type Error = ();
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Err(()))
+        }
+        fn start_send(self: Pin<&mut Self>, (): ()) -> Result<(), ()> {
+            Err(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Err(()))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Err(()))
+        }
+    }
+
+    #[test]
+    fn sink_errors_are_mapped_every_time() {
+        let mut sink = map_sink_err(Broken, |()| "mapped");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert_eq!(sink.send(()).await, Err("mapped"));
+            assert_eq!(sink.flush().await, Err("mapped"));
+        });
+    }
 
     #[test]
     fn close_reasons_are_cut_between_characters() {
