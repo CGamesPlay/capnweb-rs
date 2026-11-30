@@ -4,10 +4,11 @@ import type { Decl, Field, Method, Model, Param, Ty } from "./model.ts";
 import { ident, pascal, serdeCamel, snake } from "./names.ts";
 
 /**
- * Names a handle or a pipeline has through its traits and constructors.
- * Both escape the same names, so a member is spelled the same on each.
+ * Names a handle, a pipeline or a server trait has through its traits,
+ * constructors and default methods. All escape the same names, so a member
+ * is spelled the same on each.
  */
-const TAKEN = new Set(["clone", "new", "from", "into", "from_promise"]);
+const TAKEN = new Set(["clone", "new", "from", "into", "from_promise", "released"]);
 
 /** The Rust name of the member `ts` of a handle, pipeline or server trait, the same on each. */
 function memberName(ts: string): string {
@@ -469,6 +470,8 @@ function renderCapability(decl: Extract<Decl, { kind: "capability" }>): string[]
 			);
 		}
 		out.push(
+			"    /// Called once no stub, local or remote, refers to this object. The default does nothing.",
+			"    fn released(&self) {}",
 			"}",
 			"",
 			`impl ${name} {`,
@@ -513,7 +516,7 @@ function renderCapability(decl: Extract<Decl, { kind: "capability" }>): string[]
 				"    }",
 			);
 		}
-		out.push("}");
+		out.push("", "    fn released(&self) {", "        self.0.released()", "    }", "}");
 	}
 	return out;
 }

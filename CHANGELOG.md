@@ -9,6 +9,16 @@ release's section.
 
 ## Unreleased
 
+### Breaking
+
+- Generated code spells a TS member named `released` as `released_`, as it
+  already does for `clone`. Rename its uses and implementations.
+
+### Added
+
+- Generated `*Server` traits have a `released` method, called when the last
+  stub for the served object is dropped. The default does nothing.
+
 ## 0.2.0 - 2026-11-30
 
 ### Breaking

@@ -600,6 +600,8 @@ pub trait CounterServer: Send + Sync + 'static {
     /// A new counter starting at this one's value.
     fn clone_(&self) -> impl std::future::Future<Output = capnweb::Result<Counter>> + Send;
     fn value(&self) -> impl std::future::Future<Output = capnweb::Result<f64>> + Send;
+    /// Called once no stub, local or remote, refers to this object. The default does nothing.
+    fn released(&self) {}
 }
 
 impl Counter {
@@ -638,6 +640,10 @@ impl<S: CounterServer> capnweb::Target for CounterTarget<S> {
             "value" => capnweb::to_value(&self.0.value().await?),
             _ => Ok(capnweb::Value::Undefined),
         }
+    }
+
+    fn released(&self) {
+        self.0.released()
     }
 }
 
@@ -732,6 +738,8 @@ pub trait FixtureApiBumpLimitedCounterServer: Send + Sync + 'static {
         &self,
         by: Option<f64>,
     ) -> impl std::future::Future<Output = capnweb::Result<f64>> + Send;
+    /// Called once no stub, local or remote, refers to this object. The default does nothing.
+    fn released(&self) {}
 }
 
 impl FixtureApiBumpLimitedCounter {
@@ -763,6 +771,10 @@ impl<S: FixtureApiBumpLimitedCounterServer> capnweb::Target
                 Err(capnweb::Error::no_such_method(method).into())
             }
         }
+    }
+
+    fn released(&self) {
+        self.0.released()
     }
 }
 
@@ -812,6 +824,8 @@ pub trait ListenerServer: Send + Sync + 'static {
         &self,
         event: String,
     ) -> impl std::future::Future<Output = capnweb::Result<()>> + Send;
+    /// Called once no stub, local or remote, refers to this object. The default does nothing.
+    fn released(&self) {}
 }
 
 impl Listener {
@@ -839,6 +853,10 @@ impl<S: ListenerServer> capnweb::Target for ListenerTarget<S> {
                 Err(capnweb::Error::no_such_method(method).into())
             }
         }
+    }
+
+    fn released(&self) {
+        self.0.released()
     }
 }
 
@@ -897,6 +915,8 @@ impl SquarePipeline {
 /// Implements a [`Square`]; [`Square::new`] serves one.
 pub trait SquareServer: Send + Sync + 'static {
     fn call(&self, n: f64) -> impl std::future::Future<Output = capnweb::Result<f64>> + Send;
+    /// Called once no stub, local or remote, refers to this object. The default does nothing.
+    fn released(&self) {}
 }
 
 impl Square {
@@ -921,6 +941,10 @@ impl<S: SquareServer> capnweb::Target for SquareTarget<S> {
     async fn apply(&self, args: Vec<capnweb::Value>) -> capnweb::Result<capnweb::Value> {
         let (n,): (f64,) = capnweb::from_args(args)?;
         capnweb::to_value(&self.0.call(n).await?)
+    }
+
+    fn released(&self) {
+        self.0.released()
     }
 }
 
@@ -1243,6 +1267,8 @@ pub trait RustServiceServer: Send + Sync + 'static {
         key: String,
     ) -> impl std::future::Future<Output = capnweb::Result<Option<String>>> + Send;
     fn version(&self) -> impl std::future::Future<Output = capnweb::Result<String>> + Send;
+    /// Called once no stub, local or remote, refers to this object. The default does nothing.
+    fn released(&self) {}
 }
 
 impl RustService {
@@ -1283,5 +1309,9 @@ impl<S: RustServiceServer> capnweb::Target for RustServiceTarget<S> {
             "version" => capnweb::to_value(&self.0.version().await?),
             _ => Ok(capnweb::Value::Undefined),
         }
+    }
+
+    fn released(&self) {
+        self.0.released()
     }
 }
