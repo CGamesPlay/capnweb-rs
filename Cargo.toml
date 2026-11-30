@@ -11,17 +11,17 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/CGamesPlay/capnweb-rs"
 
 [workspace.dependencies]
-cgamesplay-capnweb = { path = "capnweb", version = "0.1.0" }
-cgamesplay-capnweb-axum = { path = "axum", version = "0.1.0" }
-cgamesplay-capnweb-reqwest = { path = "reqwest", version = "0.1.0" }
-cgamesplay-capnweb-tungstenite = { path = "tungstenite", version = "0.1.0" }
+cgamesplay-capnweb = { path = "capnweb", version = "0.2.0" }
+cgamesplay-capnweb-axum = { path = "axum", version = "0.2.0" }
+cgamesplay-capnweb-reqwest = { path = "reqwest", version = "0.2.0" }
+cgamesplay-capnweb-tungstenite = { path = "tungstenite", version = "0.2.0" }
 
 [workspace.lints.rust]
 unreachable_pub = "deny"

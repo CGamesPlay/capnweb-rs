@@ -9,6 +9,8 @@ release's section.
 
 ## Unreleased
 
+## 0.2.0 - 2026-11-30
+
 ### Breaking
 
 - `Target` is no longer implemented for `Arc<T>`. It let two `Stub::new` calls
