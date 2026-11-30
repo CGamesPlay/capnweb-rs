@@ -6,7 +6,7 @@ use cgamesplay_capnweb::{Error, ErrorKind, Result, Session, Stub};
 use common::*;
 use futures::channel::mpsc;
 use futures::{Sink, SinkExt, StreamExt};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -90,6 +90,48 @@ fn a_failed_send_ends_the_session() {
         let call = stub.call("square", (3.0,));
         assert_eq!(*session.run(incoming, failing).await, reason);
         assert_eq!(call.await.unwrap_err().message, "send failed");
+    });
+}
+
+/// A sink whose every flush fails, counting the flushes.
+struct FailingFlush {
+    flushes: Rc<Cell<usize>>,
+}
+
+impl Sink<String> for FailingFlush {
+    type Error = Box<Error>;
+
+    fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(self: Pin<&mut Self>, _: String) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.flushes.set(self.flushes.get() + 1);
+        Poll::Ready(Err(Box::new(Error::new("Error", "flush failed"))))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn a_failed_sink_is_not_used_again() {
+    common::run(|_| async move {
+        let (_to_session, incoming) = mpsc::unbounded::<Result<String>>();
+        let flushes = Rc::new(Cell::new(0));
+        let sink = FailingFlush {
+            flushes: flushes.clone(),
+        };
+        let (session, stub) = Session::new(None);
+        let _call = stub.call("square", (3.0,));
+        let reason = session.run(incoming, sink).await;
+        assert_eq!(reason.message, "flush failed");
+        assert_eq!(flushes.get(), 1);
     });
 }
 

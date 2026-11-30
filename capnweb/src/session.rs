@@ -369,6 +369,7 @@ impl Session {
     /// Incoming messages wait while `outgoing` is not ready.
     /// `outgoing` is flushed but not closed, so that the caller can close
     /// the connection with the reason; pass it by `&mut` to keep it.
+    /// `outgoing` is not used again after it fails.
     pub async fn run(
         mut self,
         incoming: impl Stream<Item = Result<String>>,
@@ -382,13 +383,14 @@ impl Session {
         let mut unflushed = false;
         // A message taken from the session that `outgoing` is not ready for.
         let mut next: Option<String> = None;
-        future::poll_fn(|cx| {
+        // Whether the session ended because `outgoing` failed.
+        let sink_failed = future::poll_fn(|cx| {
             loop {
                 let blocked = loop {
                     if next.is_none() {
                         match self.poll_next_unpin(cx) {
                             Poll::Ready(Some(message)) => next = Some(message),
-                            Poll::Ready(None) => return Poll::Ready(()),
+                            Poll::Ready(None) => return Poll::Ready(false),
                             Poll::Pending => break false,
                         }
                     }
@@ -397,13 +399,13 @@ impl Session {
                             let message = next.take().unwrap();
                             if let Err(e) = outgoing.as_mut().start_send(message) {
                                 self.end(e, false);
-                                return Poll::Ready(());
+                                return Poll::Ready(true);
                             }
                             unflushed = true;
                         }
                         Poll::Ready(Err(e)) => {
                             self.end(e, false);
-                            return Poll::Ready(());
+                            return Poll::Ready(true);
                         }
                         Poll::Pending => break true,
                     }
@@ -413,7 +415,7 @@ impl Session {
                         Poll::Ready(Ok(())) => unflushed = false,
                         Poll::Ready(Err(e)) => {
                             self.end(e, false);
-                            return Poll::Ready(());
+                            return Poll::Ready(true);
                         }
                         Poll::Pending => {}
                     }
@@ -439,9 +441,11 @@ impl Session {
             }
         })
         .await;
-        // The session has ended, so a failure to send its last messages
-        // has nobody to tell.
-        let _ = outgoing.flush().await;
+        if !sink_failed {
+            // The session has ended, so a failure to send its last messages
+            // has nobody to tell.
+            let _ = outgoing.flush().await;
+        }
         self.link.broken()
     }
 
