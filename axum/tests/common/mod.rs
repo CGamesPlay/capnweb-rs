@@ -20,6 +20,10 @@ pub struct Server {
 
 impl Server {
     pub async fn start() -> Server {
+        Server::start_with(cgamesplay_capnweb_axum::Options::default()).await
+    }
+
+    pub async fn start_with(options: cgamesplay_capnweb_axum::Options) -> Server {
         let requests = Arc::new(AtomicUsize::new(0));
         let counters = Arc::new(AtomicUsize::new(0));
         let counter = requests.clone();
@@ -31,7 +35,7 @@ impl Server {
                 let api = Api {
                     counters: live.clone(),
                 };
-                cgamesplay_capnweb_axum::handle(request, Stub::new(api))
+                cgamesplay_capnweb_axum::handle_with(request, Stub::new(api), options.clone())
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

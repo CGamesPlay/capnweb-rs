@@ -35,6 +35,8 @@ codegen-smoke() (
 # @cmd Lint and test the whole repo without modifying it
 ci() {
     cargo fmt --all --check
+    # The adapter crates share no private dependency, so each keeps a copy.
+    cmp tungstenite/src/keepalive.rs axum/src/keepalive.rs
     cargo clippy --workspace --all-targets -- -D warnings
     RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps
     (cd codegen && npx tsc -p .)

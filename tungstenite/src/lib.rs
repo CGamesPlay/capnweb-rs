@@ -4,6 +4,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use cgamesplay_capnweb::{Error, ErrorKind, Session, Stub};
 use futures::future;
@@ -15,7 +16,11 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{self, Message};
 
-/// Opens a WebSocket RPC session.
+use crate::keepalive::{Failure, Keepalive};
+
+mod keepalive;
+
+/// Opens a WebSocket RPC session with default [`Options`].
 ///
 /// Connects to the endpoint `request`, offering `main` to the server.
 /// Returns a stub on the server's main object, and the connection, which
@@ -31,6 +36,45 @@ use tokio_tungstenite::tungstenite::{self, Message};
 pub async fn connect(
     request: impl IntoClientRequest + Unpin,
     main: Option<Stub>,
+) -> Result<(Stub, Connection), ConnectionError> {
+    connect_with(request, main, Options::default()).await
+}
+
+/// Settings for [`connect_with`].
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    keepalive: Option<(Duration, Duration)>,
+}
+
+impl Options {
+    /// Pings the server after `interval` without hearing from it, and ends
+    /// the connection with [`ConnectionError::TimedOut`] if it is still
+    /// silent `timeout` later. This detects a connection that has died
+    /// without closing, which would otherwise last until the next send
+    /// fails, if ever. Off by default.
+    ///
+    /// Frames are not read while a send waits on a full socket, so a send
+    /// blocked for `interval + timeout` also ends the session, even if the
+    /// peer is alive but slow.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either duration is zero.
+    pub fn keepalive(mut self, interval: Duration, timeout: Duration) -> Self {
+        assert!(
+            !interval.is_zero() && !timeout.is_zero(),
+            "keepalive durations must be nonzero"
+        );
+        self.keepalive = Some((interval, timeout));
+        self
+    }
+}
+
+/// Opens a WebSocket RPC session, like [`connect`], with `options`.
+pub async fn connect_with(
+    request: impl IntoClientRequest + Unpin,
+    main: Option<Stub>,
+    options: Options,
 ) -> Result<(Stub, Connection), ConnectionError> {
     // Disable Nagle's algorithm, as browsers do: RPC traffic is many small
     // messages, which it would delay.
@@ -58,6 +102,8 @@ pub async fn connect(
         let reason_slot = reason.clone();
         let fail_incoming = fail.clone();
         async move {
+            let socket =
+                Keepalive::new(socket, Message::Ping(Default::default()), options.keepalive);
             let (mut outgoing, incoming) = socket.split();
             let incoming = incoming.filter_map(|message| {
                 future::ready(match message {
@@ -72,10 +118,10 @@ pub async fn connect(
                         Some(Err(fail_incoming(ConnectionError::Closed { code, reason })))
                     }
                     Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => None,
-                    Err(e) => Some(Err(fail_incoming(ConnectionError::WebSocket(e)))),
+                    Err(failure) => Some(Err(fail_incoming(failure.into()))),
                 })
             });
-            let sink = map_sink_err(&mut outgoing, |e| fail(ConnectionError::WebSocket(e)))
+            let sink = map_sink_err(&mut outgoing, |failure: Failure<_>| fail(failure.into()))
                 .with(|message: String| future::ok(Message::text(message)));
             let reason = session.run(incoming, sink).await;
             let frame = CloseFrame {
@@ -107,7 +153,8 @@ pub async fn connect(
 ///
 /// A client that reconnects holds the connection for as long as it uses
 /// the server, and waits on [`closed`](Connection::closed) to learn when to
-/// try again:
+/// try again. A connection can die without closing, so such a client
+/// should also set [`Options::keepalive`]:
 ///
 /// ```no_run
 /// # async fn example(url: &str) {
@@ -163,6 +210,17 @@ pub enum ConnectionError {
     /// The RPC session ended: the peer aborted it, or a message broke the
     /// protocol.
     Session(Box<Error>),
+    /// The peer stayed silent past the keepalive timeout.
+    TimedOut,
+}
+
+impl From<Failure<tungstenite::Error>> for ConnectionError {
+    fn from(failure: Failure<tungstenite::Error>) -> Self {
+        match failure {
+            Failure::Socket(e) => ConnectionError::WebSocket(e),
+            Failure::TimedOut => ConnectionError::TimedOut,
+        }
+    }
 }
 
 impl fmt::Display for ConnectionError {
@@ -173,6 +231,7 @@ impl fmt::Display for ConnectionError {
                 write!(f, "Peer closed WebSocket: {code} {reason}")
             }
             ConnectionError::Session(e) => e.fmt(f),
+            ConnectionError::TimedOut => f.write_str("WebSocket keepalive timed out"),
         }
     }
 }
@@ -181,7 +240,7 @@ impl std::error::Error for ConnectionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ConnectionError::WebSocket(e) => Some(e),
-            ConnectionError::Closed { .. } => None,
+            ConnectionError::Closed { .. } | ConnectionError::TimedOut => None,
             ConnectionError::Session(e) => Some(e),
         }
     }

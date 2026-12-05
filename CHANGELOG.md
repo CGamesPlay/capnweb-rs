@@ -9,6 +9,15 @@ release's section.
 
 ## Unreleased
 
+### Added
+
+- WebSocket keepalive, off by default: `cgamesplay_capnweb_tungstenite::connect_with`
+  and `cgamesplay_capnweb_axum::handle_with` take `Options`, and
+  `Options::keepalive(interval, timeout)` pings a silent peer and ends the
+  session if it stays silent, failing pending calls with
+  `ErrorKind::Disconnected`. The client reports this as the new
+  `ConnectionError::TimedOut`.
+
 ## 0.3.0 - 2026-11-30
 
 ### Breaking

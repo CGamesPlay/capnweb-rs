@@ -2,6 +2,7 @@
 //! sessions.
 
 use std::pin::pin;
+use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequest, FromRequestParts, Request};
@@ -11,7 +12,11 @@ use cgamesplay_capnweb::{Error, ErrorKind, Session, Stub};
 use futures::future::{self, Either};
 use futures::{FutureExt, SinkExt, StreamExt};
 
-/// Serves one RPC session offering `main`.
+use crate::keepalive::{Failure, Keepalive};
+
+mod keepalive;
+
+/// Serves one RPC session offering `main`, with default [`Options`].
 ///
 /// A WebSocket upgrade request (over HTTP/1.1) starts a WebSocket session,
 /// a POST request is an HTTP batch, and other requests are refused. Batch
@@ -34,11 +39,46 @@ use futures::{FutureExt, SinkExt, StreamExt};
 /// # }
 /// ```
 pub async fn handle(request: Request, main: Stub) -> Response {
+    handle_with(request, main, Options::default()).await
+}
+
+/// Settings for [`handle_with`].
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    keepalive: Option<(Duration, Duration)>,
+}
+
+impl Options {
+    /// Pings a WebSocket client after `interval` without hearing from it,
+    /// and ends the session if it is still silent `timeout` later. This
+    /// releases the objects of a client whose connection died without
+    /// closing, which would otherwise be held until the next send fails,
+    /// if ever. Off by default.
+    ///
+    /// Frames are not read while a send waits on a full socket, so a send
+    /// blocked for `interval + timeout` also ends the session, even if the
+    /// peer is alive but slow.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either duration is zero.
+    pub fn keepalive(mut self, interval: Duration, timeout: Duration) -> Self {
+        assert!(
+            !interval.is_zero() && !timeout.is_zero(),
+            "keepalive durations must be nonzero"
+        );
+        self.keepalive = Some((interval, timeout));
+        self
+    }
+}
+
+/// Serves one RPC session offering `main`, like [`handle`], with `options`.
+pub async fn handle_with(request: Request, main: Stub, options: Options) -> Response {
     let upgrade = request.headers().get(header::UPGRADE);
     if upgrade.is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket")) {
         let (mut parts, _) = request.into_parts();
         return match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-            Ok(upgrade) => upgrade.on_upgrade(move |socket| websocket(socket, main)),
+            Ok(upgrade) => upgrade.on_upgrade(move |socket| websocket(socket, main, options)),
             Err(rejection) => rejection.into_response(),
         };
     }
@@ -84,8 +124,9 @@ async fn batch(body: &str, main: Stub) -> String {
 
 /// Runs a session over `socket` until it ends, then closes the socket with
 /// the reason.
-async fn websocket(socket: WebSocket, main: Stub) {
+async fn websocket(socket: WebSocket, main: Stub, options: Options) {
     let (session, _) = Session::new(Some(main));
+    let socket = Keepalive::new(socket, Message::Ping(Default::default()), options.keepalive);
     let (mut outgoing, incoming) = socket.split();
     let incoming = incoming.filter_map(|message| {
         future::ready(match message {
@@ -102,11 +143,11 @@ async fn websocket(socket: WebSocket, main: Stub) {
                 )))
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => None,
-            Err(_) => Some(Err(connection_failed())),
+            Err(failure) => Some(Err(failed(failure))),
         })
     });
     let sink = (&mut outgoing)
-        .sink_map_err(|_| connection_failed())
+        .sink_map_err(failed)
         .with(|message: String| future::ok(Message::text(message)));
     let reason = session.run(incoming, sink).await;
     let frame = CloseFrame {
@@ -126,8 +167,13 @@ fn close_reason(message: &str) -> &str {
     &message[..end]
 }
 
-fn connection_failed() -> Box<Error> {
-    Box::new(Error::new("Error", "WebSocket connection failed.").with_kind(ErrorKind::Disconnected))
+/// The reason a session ends when its socket fails.
+fn failed(failure: Failure<axum::Error>) -> Box<Error> {
+    let message = match failure {
+        Failure::Socket(_) => "WebSocket connection failed.",
+        Failure::TimedOut => "WebSocket keepalive timed out",
+    };
+    Box::new(Error::new("Error", message).with_kind(ErrorKind::Disconnected))
 }
 
 #[cfg(test)]

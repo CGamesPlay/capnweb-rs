@@ -14,6 +14,7 @@ categories = ["network-programming", "web-programming"]
 axum = { version = "0.8.9", default-features = false, features = ["ws"] }
 cgamesplay-capnweb = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["time"] }
 
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
