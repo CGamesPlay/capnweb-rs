@@ -145,7 +145,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cgamesplay-capnweb"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "cgamesplay-capnweb-axum"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "cgamesplay-capnweb",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "cgamesplay-capnweb-reqwest"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cgamesplay-capnweb",
  "futures",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "cgamesplay-capnweb-tungstenite"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cgamesplay-capnweb",
  "futures",

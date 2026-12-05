@@ -9,6 +9,8 @@ release's section.
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-05
+
 ### Added
 
 - WebSocket keepalive, off by default: `cgamesplay_capnweb_tungstenite::connect_with`
