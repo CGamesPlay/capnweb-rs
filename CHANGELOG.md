@@ -9,6 +9,12 @@ release's section.
 
 ## Unreleased
 
+### Added
+
+- TLS features: `rustls-native-certs` (rustls with the OS trust store) and
+  `native-tls` on `cgamesplay-capnweb-tungstenite`, and `native-tls` on
+  `cgamesplay-capnweb-reqwest`. Each crate's docs list its TLS features.
+
 ## 0.3.1 - 2026-12-05
 
 ### Added

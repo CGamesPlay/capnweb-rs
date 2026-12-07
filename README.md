@@ -7,6 +7,18 @@ A Rust implementation of [Cap'n Web](https://github.com/cloudflare/capnweb), wir
 - [`cgamesplay-capnweb-reqwest`](reqwest): an HTTP batch client using reqwest.
 - [`cgamesplay-capnweb-tungstenite`](tungstenite): a WebSocket client using tokio-tungstenite.
 
+The client crates need a TLS feature to connect to `wss://` and `https://` URLs:
+
+| Crate | Feature | TLS library | Trusted roots |
+|---|---|---|---|
+| tungstenite | `rustls` | rustls | Mozilla's, compiled in (webpki-roots) |
+| tungstenite | `rustls-native-certs` | rustls | The OS trust store |
+| tungstenite | `native-tls` | The platform's (OpenSSL, Secure Transport, SChannel) | The OS trust store |
+| reqwest | `rustls` | rustls | The OS trust store (rustls-platform-verifier) |
+| reqwest | `native-tls` | The platform's (OpenSSL, Secure Transport, SChannel) | The OS trust store |
+
+If `native-tls` is enabled together with a rustls feature, `native-tls` is used.
+
 Given a server implementing this TypeScript API:
 
 ```ts

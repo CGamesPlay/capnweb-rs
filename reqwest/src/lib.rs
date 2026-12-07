@@ -1,4 +1,16 @@
 //! A Cap'n Web RPC HTTP batch client, using reqwest.
+//!
+//! # Features
+//!
+//! `https://` URLs need one of these TLS features; without one, requests
+//! to them fail.
+//!
+//! | Feature | TLS library | Trusted roots |
+//! |---|---|---|
+//! | `rustls` | rustls | The OS trust store (rustls-platform-verifier) |
+//! | `native-tls` | The platform's (OpenSSL, Secure Transport, SChannel) | The OS trust store |
+//!
+//! If both are enabled, `native-tls` is used.
 
 use std::future::Future;
 use std::pin::pin;

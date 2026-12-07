@@ -12,6 +12,10 @@ categories = ["network-programming", "web-programming"]
 
 [features]
 rustls = ["reqwest/rustls"]
+native-tls = ["reqwest/native-tls"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
 cgamesplay-capnweb = { workspace = true }

@@ -1,4 +1,18 @@
 //! A Cap'n Web RPC WebSocket client, using tokio-tungstenite.
+//!
+//! # Features
+//!
+//! `wss://` URLs need one of these TLS features; without one, connecting
+//! to them fails.
+//!
+//! | Feature | TLS library | Trusted roots |
+//! |---|---|---|
+//! | `rustls` | rustls | Mozilla's, compiled in (webpki-roots) |
+//! | `rustls-native-certs` | rustls | The OS trust store, loaded at connect time |
+//! | `native-tls` | The platform's (OpenSSL, Secure Transport, SChannel) | The OS trust store |
+//!
+//! Enabling both rustls features trusts both sets of roots. If `native-tls`
+//! is enabled together with a rustls feature, `native-tls` is used.
 
 use std::fmt;
 use std::pin::Pin;
