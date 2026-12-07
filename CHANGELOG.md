@@ -4,7 +4,7 @@ Every published package (the cgamesplay-capnweb crates and
 @cgamesplay/capnweb-codegen-rs) shares one version, and this file covers them
 all. Add an entry under Unreleased in the same commit as any user-visible
 change, under `### Breaking`, `### Added` or `### Fixed`. A breaking entry
-should indicate how to migrate. `argc release` turns Unreleased into the
+should indicate how to migrate. The release workflow turns Unreleased into the
 release's section.
 
 ## Unreleased

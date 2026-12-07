@@ -50,31 +50,34 @@ check() {
     ci
 }
 
-# @cmd Bump every published package to a version, commit, tag, and push
-# @meta require-tools jj,npm,cargo,cargo-semver-checks
-# @flag --dry-run Show the version bump and changelog, then undo them
-# @arg version! The new version, e.g. 0.2.0; prereleases are not supported
-release() (
-    new=$argc_version
-    if ! [[ $new =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "not a MAJOR.MINOR.PATCH version: $new" >&2
+# @cmd Bump every published package to the version the Unreleased changelog calls for, and print it
+# @meta require-tools npm,cargo
+release-prepare() (
+    unreleased=$(awk '/^## /{in_section = ($0 == "## Unreleased"); next} in_section' CHANGELOG.md)
+    if [[ -z ${unreleased//[[:space:]]/} ]]; then
+        echo "CHANGELOG.md has no Unreleased entries" >&2
+        exit 1
+    fi
+    unknown=$(grep '^#' <<<"$unreleased" | grep -vx -e '### Breaking' -e '### Added' -e '### Fixed' || true)
+    if [[ -n $unknown ]]; then
+        echo "CHANGELOG.md has an unknown Unreleased heading: $unknown" >&2
         exit 1
     fi
     old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
-    if [[ $new == "$old" || $(printf '%s\n' "$old" "$new" | sort -V | tail -1) != "$new" ]]; then
-        echo "$new is not greater than the current version $old" >&2
-        exit 1
-    fi
-    if [[ $(jj log -r @ --no-graph -T 'empty && description == ""') != true ]]; then
-        echo "the working copy has changes or a description; commit or abandon them first" >&2
-        exit 1
+    IFS=. read -r major minor patch <<<"$old"
+    # Cargo treats a change to the left-most non-zero component as breaking.
+    if grep -qx '### Breaking' <<<"$unreleased"; then
+        if ((major > 0)); then
+            new=$((major + 1)).0.0
+        else
+            new=0.$((minor + 1)).0
+        fi
+    elif ((major > 0)) && grep -qx '### Added' <<<"$unreleased"; then
+        new=$major.$((minor + 1)).0
+    else
+        new=$major.$minor.$((patch + 1))
     fi
 
-    start_op=$(jj op log -n1 --no-graph -T 'id')
-    # Until the push, any exit (including --dry-run) undoes the release.
-    # shellcheck disable=SC2064
-    trap "jj op restore '$start_op'" EXIT
-    jj new main
     sed -i \
         -e "s/^version = \"$old\"$/version = \"$new\"/" \
         -e "s/^\(cgamesplay-capnweb[a-z-]* = { path = \"[a-z]*\", version = \)\"$old\"/\1\"$new\"/" \
@@ -86,50 +89,11 @@ release() (
         echo "Cargo.toml did not get the new version everywhere" >&2
         exit 1
     fi
-
-    unreleased=$(awk '/^## /{in_section = ($0 == "## Unreleased"); next} in_section' CHANGELOG.md)
-    if [[ -z ${unreleased//[[:space:]]/} ]]; then
-        echo "CHANGELOG.md has no Unreleased entries" >&2
-        exit 1
-    fi
-    IFS=. read -r old_major old_minor _ <<<"$old"
-    IFS=. read -r new_major new_minor _ <<<"$new"
-    # Cargo treats a change to the left-most non-zero component as breaking.
-    if ((old_major > 0)); then
-        breaking_bump=$((new_major > old_major))
-    elif ((old_minor > 0)); then
-        breaking_bump=$((new_major > 0 || new_minor > old_minor))
-    else
-        breaking_bump=1
-    fi
-    has_breaking=$(grep -qx '### Breaking' <<<"$unreleased" && echo 1 || echo 0)
-    if ((has_breaking && !breaking_bump)); then
-        echo "CHANGELOG.md lists breaking changes, but $old -> $new is not a breaking bump" >&2
-        exit 1
-    fi
-    if ((breaking_bump && !has_breaking && old_major + old_minor > 0)); then
-        echo "$old -> $new is a breaking bump, but CHANGELOG.md lists no breaking changes" >&2
-        exit 1
-    fi
-    cargo semver-checks \
-        -p cgamesplay-capnweb -p cgamesplay-capnweb-axum \
-        -p cgamesplay-capnweb-reqwest -p cgamesplay-capnweb-tungstenite
     awk -v heading="## $new - $(date -u +%F)" \
         '$0 == "## Unreleased" {print; print ""; print heading; next} {print}' \
         CHANGELOG.md >CHANGELOG.md.new
     mv CHANGELOG.md.new CHANGELOG.md
-
-    if [[ -n ${argc_dry_run:-} ]]; then
-        jj diff --git
-        exit 0
-    fi
-
-    check
-    jj describe -m "Release v$new"
-    jj bookmark set main -r @
-    jj tag set "v$new" -r @
-    jj git push --bookmark main --tag "v$new"
-    trap - EXIT
+    echo "$new"
 )
 
 # @cmd Benchmark against the JS implementation under emulated network conditions

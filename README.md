@@ -125,14 +125,16 @@ The benchmarks emulate network latency and bandwidth limits with `tc netem` betw
 
 ## Releasing
 
-The four crates and the codegen package share one version. To release, start from an empty working copy with `main` pushed, and run:
+The four crates and the codegen package share one version. To release, run the Release workflow on `main` from the Actions tab, or:
 
 ```sh
-argc release --dry-run 0.2.0  # show the version bump, then undo it
-argc release 0.2.0
+gh workflow run release.yml -f dry-run=true  # show the bump in the "git diff" step without pushing it
+gh workflow run release.yml
 ```
 
-`argc release` bumps every version, runs `argc check`, commits "Release v0.2.0" on `main`, tags it `v0.2.0`, and pushes both. The tag starts the release workflow, which reruns CI and then publishes the crates in dependency order, followed by the npm package. It skips any version already published, so a failed release can be rerun from the Actions tab.
+The workflow picks the version from CHANGELOG.md's Unreleased section: a `### Breaking` entry bumps the breaking component (the minor version, before 1.0), `### Added` bumps the minor version (the patch version, before 1.0), and anything else bumps the patch version. It runs CI and `cargo semver-checks` on the bumped tree, then commits "Release vX.Y.Z" on `main`, tags it, and pushes both at once, so nothing is pushed if a check fails or `main` has moved. It then publishes the crates in dependency order, followed by the npm package, skipping any version already published, so a failed publish can be retried with "Re-run failed jobs".
+
+To preview the bump locally, run `argc release-prepare`; it prints the version and leaves the changes uncommitted.
 
 ## Layout
 
