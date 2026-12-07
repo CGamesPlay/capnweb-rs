@@ -9,6 +9,8 @@ release's section.
 
 ## Unreleased
 
+## 0.3.2 - 2026-12-07
+
 ### Added
 
 - TLS features: `rustls-native-certs` (rustls with the OS trust store) and
